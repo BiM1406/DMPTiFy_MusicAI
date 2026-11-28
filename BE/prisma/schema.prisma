@@ -31,6 +31,18 @@ enum PaymentStatus {
   FAILED
 }
 
+enum SubscriptionStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum ProTransitionStyle {
+  CINEMATIC_DISSOLVE
+  COVER_FLOW_3D
+  SOFT_FADE
+}
+
 model User {
   id           String    @id @db.VarChar(64)
   email        String    @unique @db.VarChar(255)
@@ -48,6 +60,8 @@ model User {
   playlists           Playlist[]
   aiChatLogs          AiChatLog[]
   paymentTransactions PaymentTransaction[]
+  subscriptions       UserSubscription[]
+  proPreference       UserProPreference?
 
   @@map("users")
 }
@@ -147,6 +161,8 @@ model PaymentTransaction {
   id               String        @id @db.VarChar(64)
   txnRef           String        @unique @map("txn_ref") @db.VarChar(64)
   userId           String        @map("user_id") @db.VarChar(64)
+  planCode         String?       @map("plan_code") @db.VarChar(48)
+  durationDays     Int           @default(30) @map("duration_days")
   amountVnd        Int           @map("amount_vnd")
   status           PaymentStatus @default(PENDING)
   vnpTransactionNo String?       @map("vnp_transaction_no") @db.VarChar(64)
@@ -154,9 +170,75 @@ model PaymentTransaction {
   paidAt           DateTime?     @map("paid_at")
   createdAt        DateTime      @default(now()) @map("created_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  plan         SubscriptionPlan? @relation(fields: [planCode], references: [code], onDelete: SetNull, onUpdate: Cascade)
+  subscription UserSubscription?
 
   @@index([userId, createdAt], map: "idx_payment_txns_user_created")
   @@index([status], map: "idx_payment_txns_status")
+  @@index([planCode], map: "idx_payment_txns_plan_code")
   @@map("payment_transactions")
+}
+
+model SubscriptionPlan {
+  code           String   @id @db.VarChar(48)
+  name           String   @db.VarChar(120)
+  description    String   @db.Text
+  priceVnd       Int      @map("price_vnd")
+  durationDays   Int      @map("duration_days")
+  savingsPercent Int      @default(0) @map("savings_percent")
+  badgeText      String?  @map("badge_text") @db.VarChar(64)
+  features       Json
+  isRecommended  Boolean  @default(false) @map("is_recommended")
+  isActive       Boolean  @default(true) @map("is_active")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  subscriptions       UserSubscription[]
+  paymentTransactions PaymentTransaction[]
+
+  @@map("subscription_plans")
+}
+
+model UserSubscription {
+  id           String             @id @db.VarChar(64)
+  userId       String             @map("user_id") @db.VarChar(64)
+  planCode     String             @map("plan_code") @db.VarChar(48)
+  paymentTxnId String?            @unique @map("payment_txn_id") @db.VarChar(64)
+  status       SubscriptionStatus @default(ACTIVE)
+  startsAt     DateTime           @map("starts_at")
+  expiresAt    DateTime           @map("expires_at")
+  autoRenew    Boolean            @default(false) @map("auto_renew")
+  cancelledAt  DateTime?          @map("cancelled_at")
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @updatedAt @map("updated_at")
+
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  plan               SubscriptionPlan    @relation(fields: [planCode], references: [code], onDelete: Restrict, onUpdate: Cascade)
+  paymentTransaction PaymentTransaction? @relation(fields: [paymentTxnId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([userId, status], map: "idx_user_subs_user_status")
+  @@index([expiresAt], map: "idx_user_subs_expires_at")
+  @@map("user_subscriptions")
+}
+
+model UserProPreference {
+  userId           String             @id @map("user_id") @db.VarChar(64)
+  transitionStyle  ProTransitionStyle @default(CINEMATIC_DISSOLVE) @map("transition_style")
+  showMvBackground Boolean            @default(true) @map("show_mv_background")
+  showEdgeLight    Boolean            @default(true) @map("show_edge_light")
+  showLyrics       Boolean            @default(true) @map("show_lyrics")
+  showClock        Boolean            @default(true) @map("show_clock")
+  showContinueRail Boolean            @default(true) @map("show_continue_rail")
+  showCoverCard    Boolean            @default(true) @map("show_cover_card")
+  lowPowerMode     Boolean            @default(false) @map("low_power_mode")
+  mvBlur           Int                @default(4) @map("mv_blur")
+  mvDim            Int                @default(45) @map("mv_dim")
+  edgeIntensity    Int                @default(75) @map("edge_intensity")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@map("user_pro_preferences")
 }

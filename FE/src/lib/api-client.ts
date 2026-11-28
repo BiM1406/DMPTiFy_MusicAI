@@ -179,7 +179,7 @@ function buildSongsPath(params?: FetchSongsParams): string {
 async function requestApiDetailed<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -259,7 +259,7 @@ async function requestApiDetailed<T>(
 async function requestApi<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH';
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -530,4 +530,195 @@ export async function sendJamActionApi(
       body: { action, memberId },
     },
   );
+}
+
+export interface VnpayPaymentUrlResult {
+  paymentUrl: string;
+  txnRef: string;
+  amountVnd: number;
+  planCode?: string | null;
+  durationDays?: number;
+  provider: 'vnpay' | 'sandbox';
+}
+
+export type ProTransitionStyleApi =
+  | 'cinematic-dissolve'
+  | 'cover-flow-3d'
+  | 'soft-fade';
+
+export interface ProSubscriptionPlanDto {
+  code: string;
+  name: string;
+  description: string;
+  priceVnd: number;
+  durationDays: number;
+  savingsPercent: number;
+  badgeText: string | null;
+  features: string[];
+  isRecommended: boolean;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface ProPreferencesDto {
+  transitionStyle: ProTransitionStyleApi;
+  showMvBackground: boolean;
+  showEdgeLight: boolean;
+  showLyrics: boolean;
+  showClock: boolean;
+  showContinueRail: boolean;
+  showCoverCard: boolean;
+  lowPowerMode: boolean;
+  mvBlur: number;
+  mvDim: number;
+  edgeIntensity: number;
+  updatedAt?: string;
+}
+
+export interface ProSubscriptionRecordDto {
+  id: string;
+  userId: string;
+  planCode: string;
+  paymentTxnId: string | null;
+  status: 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
+  startsAt: string;
+  expiresAt: string;
+  autoRenew: boolean;
+  cancelledAt: string | null;
+}
+
+export interface ProStatusDto {
+  authenticated: boolean;
+  planTier: 'FREE' | 'VIP';
+  isVip: boolean;
+  isExpired: boolean;
+  vipExpiresAt: string | null;
+  daysRemaining: number;
+  activeSubscription: ProSubscriptionRecordDto | null;
+  entitlements: {
+    proStage: boolean;
+    liveMvBackground: boolean;
+    edgeLighting: boolean;
+    risingLyrics: boolean;
+    customTransitions: boolean;
+    unlimitedPlaylists: boolean;
+    aiUnlimited: boolean;
+  };
+  preferences: ProPreferencesDto;
+}
+
+export interface ProCheckoutResult extends VnpayPaymentUrlResult {
+  plan: ProSubscriptionPlanDto;
+}
+
+export interface ProSandboxActivateResult {
+  user: AuthUser;
+  subscription: ProSubscriptionRecordDto | null;
+  transaction: {
+    id: string;
+    txnRef: string;
+    amountVnd: number;
+    status: 'PENDING' | 'PAID' | 'FAILED';
+  };
+  status: ProStatusDto;
+}
+
+export interface ProBillingHistoryDto {
+  subscriptions: ProSubscriptionRecordDto[];
+  transactions: Array<{
+    id: string;
+    txnRef: string;
+    planCode?: string | null;
+    durationDays?: number;
+    amountVnd: number;
+    status: 'PENDING' | 'PAID' | 'FAILED';
+    paidAt: string | null;
+    createdAt: string;
+  }>;
+}
+
+export async function createVnpayPaymentUrl(
+  amountVnd?: number,
+): Promise<ApiMutationResult<VnpayPaymentUrlResult>> {
+  return requestApiDetailed<VnpayPaymentUrlResult>(
+    '/v1/payments/vnpay/create-url',
+    {
+      method: 'POST',
+      body: amountVnd !== undefined ? { amountVnd } : {},
+      timeoutMs: 10000,
+    },
+  );
+}
+
+export async function fetchProPlans(
+  signal?: AbortSignal,
+): Promise<ProSubscriptionPlanDto[] | null> {
+  return requestApi<ProSubscriptionPlanDto[]>('/v1/pro/plans', { signal });
+}
+
+export async function fetchProStatus(
+  signal?: AbortSignal,
+): Promise<ProStatusDto | null> {
+  return requestApi<ProStatusDto>('/v1/pro/status', { signal });
+}
+
+export async function fetchProPreferences(
+  signal?: AbortSignal,
+): Promise<ApiMutationResult<ProPreferencesDto>> {
+  if (!getStoredAccessToken()) {
+    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
+  }
+  return requestApiDetailed<ProPreferencesDto>('/v1/pro/preferences', {
+    signal,
+  });
+}
+
+export async function saveProPreferences(
+  patch: Partial<Omit<ProPreferencesDto, 'updatedAt'>>,
+): Promise<ApiMutationResult<ProPreferencesDto>> {
+  if (!getStoredAccessToken()) {
+    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
+  }
+  return requestApiDetailed<ProPreferencesDto>('/v1/pro/preferences', {
+    method: 'PUT',
+    body: patch,
+    timeoutMs: 8000,
+  });
+}
+
+export async function checkoutProPlan(input: {
+  planCode?: string;
+  bankCode?: string;
+  locale?: 'vn' | 'en';
+}): Promise<ApiMutationResult<ProCheckoutResult>> {
+  return requestApiDetailed<ProCheckoutResult>('/v1/pro/checkout', {
+    method: 'POST',
+    body: input,
+    timeoutMs: 10000,
+  });
+}
+
+export async function activateSandboxPro(input?: {
+  txnRef?: string;
+  planCode?: string;
+}): Promise<ApiMutationResult<ProSandboxActivateResult>> {
+  return requestApiDetailed<ProSandboxActivateResult>(
+    '/v1/pro/sandbox/activate',
+    {
+      method: 'POST',
+      body: input ?? {},
+      timeoutMs: 10000,
+    },
+  );
+}
+
+export async function fetchProHistory(
+  signal?: AbortSignal,
+): Promise<ApiMutationResult<ProBillingHistoryDto>> {
+  if (!getStoredAccessToken()) {
+    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
+  }
+  return requestApiDetailed<ProBillingHistoryDto>('/v1/pro/history', {
+    signal,
+  });
 }

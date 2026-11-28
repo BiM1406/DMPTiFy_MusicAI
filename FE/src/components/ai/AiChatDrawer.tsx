@@ -308,7 +308,7 @@ export const AiChatDrawer: React.FC = () => {
                           aria-hidden="true"
                           className="w-9 h-9 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0"
                         >
-                          <Play className="w-3.5 h-3.5 fill-current translate-x-0.5" />
+                          <Play className="w-3.5 h-3.5 fill-current" />
                         </span>
                       </button>
                     ))}

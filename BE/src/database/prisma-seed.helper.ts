@@ -1,12 +1,45 @@
 import type { PrismaClient } from '@prisma/client';
 import {
   INITIAL_PLAYLISTS,
+  INITIAL_PRO_SUBSCRIPTION,
+  INITIAL_PRO_USER,
   INITIAL_SONGS,
+  INITIAL_SUBSCRIPTION_PLANS,
   INITIAL_USER,
   INITIAL_USER_LIKED_SONG_IDS,
 } from './seed-data.js';
 
 export async function seedPrismaDatabase(prisma: PrismaClient): Promise<void> {
+  for (const plan of INITIAL_SUBSCRIPTION_PLANS) {
+    await prisma.subscriptionPlan.upsert({
+      where: { code: plan.code },
+      update: {
+        name: plan.name,
+        description: plan.description,
+        priceVnd: plan.priceVnd,
+        durationDays: plan.durationDays,
+        savingsPercent: plan.savingsPercent,
+        badgeText: plan.badgeText,
+        features: plan.features,
+        isRecommended: plan.isRecommended,
+        isActive: plan.isActive,
+        sortOrder: plan.sortOrder,
+      },
+      create: {
+        code: plan.code,
+        name: plan.name,
+        description: plan.description,
+        priceVnd: plan.priceVnd,
+        durationDays: plan.durationDays,
+        savingsPercent: plan.savingsPercent,
+        badgeText: plan.badgeText,
+        features: plan.features,
+        isRecommended: plan.isRecommended,
+        isActive: plan.isActive,
+        sortOrder: plan.sortOrder,
+      },
+    });
+  }
   await prisma.user.upsert({
     where: { id: INITIAL_USER.id },
     update: {
@@ -25,6 +58,40 @@ export async function seedPrismaDatabase(prisma: PrismaClient): Promise<void> {
       planTier: INITIAL_USER.planTier,
       vipExpiresAt: INITIAL_USER.vipExpiresAt,
       createdAt: INITIAL_USER.createdAt,
+    },
+  });
+
+  await prisma.user.upsert({
+    where: { id: INITIAL_PRO_USER.id },
+    update: {},
+    create: {
+      id: INITIAL_PRO_USER.id,
+      email: INITIAL_PRO_USER.email,
+      passwordHash: INITIAL_PRO_USER.passwordHash,
+      fullName: INITIAL_PRO_USER.fullName,
+      avatarUrl: INITIAL_PRO_USER.avatarUrl,
+      googleId: INITIAL_PRO_USER.googleId,
+      role: INITIAL_PRO_USER.role,
+      planTier: INITIAL_PRO_USER.planTier,
+      vipExpiresAt: INITIAL_PRO_USER.vipExpiresAt,
+      createdAt: INITIAL_PRO_USER.createdAt,
+    },
+  });
+
+  await prisma.userSubscription.upsert({
+    where: { id: INITIAL_PRO_SUBSCRIPTION.id },
+    update: {},
+    create: {
+      id: INITIAL_PRO_SUBSCRIPTION.id,
+      userId: INITIAL_PRO_SUBSCRIPTION.userId,
+      planCode: INITIAL_PRO_SUBSCRIPTION.planCode,
+      paymentTxnId: INITIAL_PRO_SUBSCRIPTION.paymentTxnId,
+      status: INITIAL_PRO_SUBSCRIPTION.status,
+      startsAt: INITIAL_PRO_SUBSCRIPTION.startsAt,
+      expiresAt: INITIAL_PRO_SUBSCRIPTION.expiresAt,
+      autoRenew: INITIAL_PRO_SUBSCRIPTION.autoRenew,
+      cancelledAt: INITIAL_PRO_SUBSCRIPTION.cancelledAt,
+      createdAt: INITIAL_PRO_SUBSCRIPTION.createdAt,
     },
   });
 

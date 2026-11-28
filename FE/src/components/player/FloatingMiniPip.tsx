@@ -104,7 +104,7 @@ export const FloatingMiniPip: React.FC<FloatingMiniPipProps> = ({ onClose, isSta
             aria-label={isPlaying ? 'Tạm dừng' : 'Phát tiếp'}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 transition-colors shadow-md"
           >
-            {isPlaying ? <Pause size={17} /> : <Play size={17} className="ml-0.5" />}
+            {isPlaying ? <Pause size={17} /> : <Play size={17} />}
           </button>
           <button
             type="button"

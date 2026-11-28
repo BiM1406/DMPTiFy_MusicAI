@@ -3,8 +3,13 @@
 > **Dự án**: Nền tảng nghe nhạc trực tuyến đa nền tảng tích hợp gợi ý theo tâm trạng bằng AI (**DMPTiFy**)  
 > **Người thực hiện**: Senior Fullstack Developer & QA Engineer  
 > **Chủ sở hữu**: Nguyễn Tuấn Đạt  
-> **Thời gian cập nhật**: 18/11/2026 (Phiên bản đồng bộ Phân hệ Admin Portal & Cấu hình AI)  
+> **Thời gian cập nhật**: 19/11/2026 (Phiên bản tách riêng Giao diện Pro sang [PRO_UI_PLAN.md](./PRO_UI_PLAN.md))  
 > **Trạng thái**: Kế hoạch mở rộng & Hoàn thiện Production (Ghi nhận để chuẩn bị triển khai khi có lệnh)  
+
+> [!IMPORTANT]
+> **Phân Công Phụ Trách Nhóm (Ownership Split)**:
+> - **Giao diện Pro (`DMPTiFy Pro Stage`)**: Anh **Nguyễn Tuấn Đạt** trực tiếp phụ trách — xem bản kế hoạch kiến trúc & triển khai chuyên biệt tại [PRO_UI_PLAN.md](./PRO_UI_PLAN.md).
+> - **Các phân hệ còn lại** (*Trang Login/Register, Admin Portal, Charts Hub, Playlist CRUD, AI Chat DB/Key, Playback Speed, Mood Hub*): Dành cho các thành viên khác trong nhóm pull nhánh `develop` về cùng triển khai.
 
 ---
 
@@ -17,7 +22,8 @@
 6. [Phân Hệ 5: Trợ Lý AI Gợi Ý Theo Tâm Trạng (AI Music Assistant - Model 3.8)](#phân-hệ-5-trợ-lý-ai-gợi-ý-theo-tâm-trạng-ai-music-assistant---model-38)
 7. [Phân Hệ 6: Trình Phát Nhạc, Tốc Độ Phát & Trải Nghiệm Nghe (Audio Player)](#phân-hệ-6-trình-phát-nhạc-tốc-độ-phát--trải-nghiệm-nghe-audio-player)
 8. [Phân Hệ 7: Khám Phá Âm Nhạc Theo Chủ Đề Cảm Xúc (Mood Hub & Discover)](#phân-hệ-7-khám-phá-âm-nhạc-theo-chủ-đề-cảm-xúc-mood-hub--discover)
-9. [Ma Trận Ưu Tiên Triển Khai (Priority Matrix: P0 / P1 / P2)](#ma-trận-ưu-tiên-triển-khai-priority-matrix)
+9. [Phân Hệ 8: Giao Diện Pro (`Pro Stage`) — Chuyên Biệt tại `PRO_UI_PLAN.md`](#phân-hệ-8-chế-độ-điện-ảnh--thị-giác-đỉnh-cao-cinematic-stage---đặc-quyền-bản-pro)
+10. [Ma Trận Ưu Tiên Triển Khai (Priority Matrix: P0 / P1 / P2)](#ma-trận-ưu-tiên-triển-khai-priority-matrix)
 
 ---
 
@@ -243,18 +249,56 @@
 
 ---
 
+## Phân Hệ 8: Chế Độ Điện Ảnh & Thị Giác Đỉnh Cao (Cinematic Stage - Đặc Quyền Bản Pro)
+
+> 💡 **Cảm hứng thiết kế**: Học hỏi từ [iBaila · Light that keeps time](https://aestheticmac.com/ibaila) — biến màn hình nghe nhạc thành không gian điện ảnh đồng bộ MV, ánh sáng viền và lời bài hát.  
+> 📐 **Tài liệu đặc tả & lộ trình chi tiết (Anh Nguyễn Tuấn Đạt phụ trách)**: Xem đầy đủ kiến trúc 6 lớp, giải pháp **Single-Source Dual-Deck Promotion**, sơ đồ file và 16 micro-tasks bẻ nhỏ 2–5 phút tại **[PRO_UI_PLAN.md](./PRO_UI_PLAN.md)**.
+
+### 📌 Tóm Tắt Các Thành Phần Giao Diện Pro (Chi tiết xem `PRO_UI_PLAN.md`):
+1. **Chế Độ Nền MV Phát Động Trực Tiếp (`ProStageOverlay` + Dual-Deck Promotion)**:
+   - Nâng trực tiếp 2 deck YouTube đang phát lên nền toàn màn hình (`0ms` lệch tiếng/hình, không remount iframe).
+   - Kèm thanh trượt Blur (`0–20px`) & Dimming (`20–75%`) và fallback ảnh bìa trôi nhẹ khi không có MV.
+2. **Dải Sáng Viền Màn Hình Đập Theo Nhịp (`ProEdgeLight`)**:
+   - Đổi màu theo bìa đĩa (`color-extractor.ts` + fallback theo `song.mood`), nhịp đập GPU-only theo `song.bpm`, tự tắt hẳn khi Pause (*Pause-to-Dark*).
+3. **Lời Bài Hát Trồi Dòng (`ProRisingLyrics`) & Hệ Thống Glass Widgets**:
+   - Đồng hồ neon kính viền mảnh (`ProLiveClock`), Card bìa đĩa kính nổi (`ProGlassCoverCard`), Cột "Tiếp theo" (`ProContinueRail`), Thanh dock nổi (`ProGlassDock`) & Customizer (`ProCustomizerPopover`).
+4. **Chuyển Đổi Standard ↔ Pro & Nâng Cấp VIP (`ProUpgradeModal`)**:
+   - Đấu nối nút thanh toán 1-chạm qua endpoint VNPay sẵn có (`POST /api/v1/payments/vnpay/create-url`) kèm chế độ Xem thử Pro.
+
+---
+
+## 💎 Bảng Phân Tầng Tính Năng: Bản Thường (Free) vs Bản Pro (VIP)
+
+| Hạng Mục Tính Năng | ⚪ Bản Thường (Free Tier) | 🟡 Bản Pro (VIP Pro Tier - 49K/tháng) |
+| :--- | :--- | :--- |
+| **Chất lượng phát nhạc** | Dual-Deck 2-Phase Handshake (0% audio leak) | Dual-Deck 2-Phase Handshake (0% audio leak) |
+| **Hình nền phát nhạc** | Ảnh bìa album tĩnh mờ tiêu chuẩn | 🎬 **Nền MV chính thức phát trực tiếp chuyển động toàn màn hình** |
+| **Tùy biến nền MV** | — | Thanh trượt chỉnh độ mờ (Blur 0–20px) và độ tối (Dimming 20–75%) |
+| **Dải sáng viền màn hình** | — | 🌈 **Reactive Edge Light 4 viền đập theo BPM & Pause-to-Dark** |
+| **Karaoke hiển thị lời** | Danh sách cuộn dòng cơ bản | 🎤 **Rising Synced Lyrics trồi lên từng dòng trên scrim tương phản cao** |
+| **Tốc độ phát nhạc** | Chuẩn `1.0x` | ⚡ **Tự do chọn `0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`** |
+| **Trợ lý AI Tâm trạng** | Giới hạn 5 câu/ngày (Offline Fallback) | 🤖 **Không giới hạn với Google Gemini Model 3.8 + Voice Input** |
+| **Tạo Playlist tự động từ AI** | — | ✨ **1-Click lưu toàn bộ bài AI gợi ý thành Playlist mới** |
+| **Quản lý Playlist** | Tối đa 3 Playlist cá nhân | 📂 **Không giới hạn Playlist + Tùy biến ảnh bìa & mô tả** |
+| **Phòng nghe nhạc Jam Room** | Tham gia với quyền Khách (Listener) | 👑 **Tạo phòng riêng (Host) phát nhạc đồng bộ cho bạn bè** |
+| **Bảng xếp hạng (Charts Hub)**| Top 15 tổng hợp | 📊 **Bộ lọc Ngày/Tuần/Tháng + Badges biến động rank `▲/▼`** |
+| **Huy hiệu tài khoản** | Huy hiệu `FREE` | 🌟 **Huy hiệu vàng `VIP PRO` tỏa sáng trên thanh TopNav** |
+
+---
+
 ## Ma Trận Ưu Tiên Triển Khai (Priority Matrix)
 
-| Mức Độ | Tên Tính Năng | Thành Phần | Hiện trạng | Lý Do Ưu Tiên |
-| :---: | :--- | :---: | :---: | :--- |
-| 🔴 **P0 (Cực Kỳ Cần Thiết)** | **Trang Login & Register chuyên biệt (`/login`, `/register`)** | FE + BE | 50% | Nền tảng nhận diện người dùng, bảo mật tài khoản và lưu trữ sở thích cá nhân. |
-| 🔴 **P0 (Cực Kỳ Cần Thiết)** | **Cổng Quản Trị Viên Admin Portal (`/admin`)** | FE + BE | **10% (Chưa có giao diện)** | Cung cấp công cụ quản trị thêm/xóa/sửa kho nhạc và quản lý người dùng thực tế. |
-| 🔴 **P0 (Cực Kỳ Cần Thiết)** | **Nút Tốc độ phát nhạc (Playback Speed) & Tách bạch Crossfade** | FE | 70% | Khắc phục hiểu lầm giao diện và hoàn thiện tính năng người dùng mong đợi. |
-| 🟡 **P1 (Quan Trọng)** | **Quản lý Playlist chi tiết (Thêm/xóa bài từ menu 3 chấm)** | FE + BE | 40% | Trải nghiệm lưu giữ và phân loại nhạc của người dùng. |
-| 🟡 **P1 (Quan Trọng)** | **Bảng Xếp Hạng nâng cao (Hôm nay/Tuần/Tháng & Rank badges `▲/▼`)** | FE + BE | 45% | Tăng tính hấp dẫn và tương tác khám phá âm nhạc thịnh hành. |
-| 🟡 **P1 (Quan Trọng)** | **Lưu lịch sử chat AI vào Database & 1-click tạo playlist** | FE + BE | 60% | Khai thác tối đa thế mạnh gợi ý nhạc thông minh bằng AI Gemini Model 3.8. |
-| 🟢 **P2 (Nâng Cao)** | **Khám phá Mood Hub đồ họa theo chủ đề & Lời chào theo thời gian** | FE | 0% | Tối ưu trải nghiệm thị giác và cá nhân hóa trải nghiệm người dùng. |
-| 🟢 **P2 (Nâng Cao)** | **Trang Hồ sơ cá nhân (`/profile`) & Quên mật khẩu** | FE + BE | 0% | Hoàn thiện vòng đời tài khoản người dùng chuyên nghiệp. |
+| Mức Độ | Tên Tính Năng | Thành Phần | Người phụ trách | Hiện trạng | Lý Do Ưu Tiên |
+| :---: | :--- | :---: | :---: | :---: | :--- |
+| 🔴 **P0 (Ưu tiên Pro UI)** | **Giao diện Pro (`Pro Stage`: Live MV, Edge Light, Glass Widgets, Rising Lyrics)** — xem [PRO_UI_PLAN.md](./PRO_UI_PLAN.md) | FE | **Nguyễn Tuấn Đạt** | 0% (Đã chốt Plan) | Tạo điểm nhấn thị giác & trải nghiệm flagship cho DMPTiFy; dùng BE VNPay sẵn có. |
+| 🔴 **P0 (Core Team)** | **Nút Tốc độ phát nhạc (Playback Speed) & Tách bạch Crossfade** | FE | Thành viên khác | 70% | Khắc phục hiểu lầm giao diện và hoàn thiện tính năng người dùng mong đợi. |
+| 🔴 **P0 (Core Team)** | **Trang Login & Register chuyên biệt (`/login`, `/register`)** | FE + BE | Thành viên khác | 50% | Nền tảng nhận diện người dùng, bảo mật tài khoản và phân quyền Free/Pro. |
+| 🔴 **P0 (Core Team)** | **Cổng Quản Trị Viên Admin Portal (`/admin`)** | FE + BE | Thành viên khác | 10% (Chưa có giao diện) | Cung cấp công cụ quản trị thêm/xóa/sửa kho nhạc và quản lý người dùng thực tế. |
+| 🟡 **P1 (Quan Trọng)** | **Quản lý Playlist chi tiết (Thêm/xóa bài từ menu 3 chấm)** | FE + BE | Thành viên khác | 40% | Trải nghiệm lưu giữ và phân loại nhạc của người dùng. |
+| 🟡 **P1 (Quan Trọng)** | **Bảng Xếp Hạng nâng cao (Hôm nay/Tuần/Tháng & Rank badges `▲/▼`)** | FE + BE | Thành viên khác | 45% | Tăng tính hấp dẫn và tương tác khám phá âm nhạc thịnh hành. |
+| 🟡 **P1 (Quan Trọng)** | **Lưu lịch sử chat AI vào Database & 1-click tạo playlist** | FE + BE | Thành viên khác | 60% | Khai thác tối đa thế mạnh gợi ý nhạc thông minh bằng AI Gemini Model 3.8. |
+| 🟢 **P2 (Nâng Cao)** | **Khám phá Mood Hub đồ họa theo chủ đề & Lời chào theo thời gian** | FE | Thành viên khác | 0% | Tối ưu trải nghiệm thị giác và cá nhân hóa trải nghiệm người dùng. |
+| 🟢 **P2 (Nâng Cao)** | **Trang Hồ sơ cá nhân (`/profile`) & Quên mật khẩu** | FE + BE | Thành viên khác | 0% | Hoàn thiện vòng đời tài khoản người dùng chuyên nghiệp. |
 
 ---
 

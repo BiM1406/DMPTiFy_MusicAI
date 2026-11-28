@@ -1,10 +1,11 @@
 'use client';
 
 import React from 'react';
-import { Search, User, Menu, MessageCircle, LogIn, LogOut, X, Users } from 'lucide-react';
+import { Search, User, Menu, MessageCircle, LogIn, LogOut, X, Users, MonitorPlay, Crown } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useJamStore } from '../../store/useJamStore';
+import { useProUiStore } from '../../store/useProUiStore';
 import { ThemeSwitcher } from './ThemeSwitcher';
 
 const MOOD_FILTERS = [
@@ -39,6 +40,10 @@ export const TopNav: React.FC<TopNavProps> = ({ onMenuClick }) => {
   const logout = useAuthStore((s) => s.logout);
   const jamRoom = useJamStore((s) => s.room);
   const openJamModal = useJamStore((s) => s.openModal);
+  const isVip = user?.planTier === 'VIP';
+  const isProStageOpen = useProUiStore((s) => s.isProStageOpen);
+  const requestProStage = useProUiStore((s) => s.requestProStage);
+  const closeProStage = useProUiStore((s) => s.closeProStage);
 
   return (
     <header className="sticky top-0 z-20 flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-border-hairline bg-surface-topbar px-3 py-2 backdrop-blur-md transition-colors sm:px-6 xl:flex-nowrap xl:gap-4">
@@ -78,7 +83,7 @@ export const TopNav: React.FC<TopNavProps> = ({ onMenuClick }) => {
       <MoodFilters className="hidden min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-none py-1 xl:flex" />
 
       {/* Cụm điều khiển bên phải: Tinh gọn tối đa */}
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
         {/* Nút Chat AI (loại bỏ icon, tinh gọn) */}
         <button
           type="button"
@@ -97,6 +102,52 @@ export const TopNav: React.FC<TopNavProps> = ({ onMenuClick }) => {
 
         {/* Nút Giao diện thu gọn 1 nút duy nhất có dropdown chọn */}
         <ThemeSwitcher />
+
+        {/* Nút điều hướng theo phiên bản Thường / Pro */}
+        <button
+          type="button"
+          onClick={() =>
+            isVip && isProStageOpen ? closeProStage() : requestProStage(isVip)
+          }
+          aria-label={
+            !user
+              ? 'Đăng nhập để mở giao diện Pro'
+              : isVip
+                ? isProStageOpen
+                  ? 'Đóng giao diện Pro'
+                  : 'Mở giao diện Pro Stage'
+                : 'Nâng cấp gói Pro'
+          }
+          aria-pressed={isVip && isProStageOpen}
+          title={
+            !user
+              ? 'Chế độ sân khấu Pro — Đăng nhập để sử dụng'
+              : isVip
+                ? 'Giao diện Pro Stage VIP (Phím P)'
+                : 'Tài khoản thường — Nâng cấp gói Pro'
+          }
+          className={`flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border text-xs font-medium transition-colors sm:w-auto sm:px-3 ${
+            isVip && isProStageOpen
+              ? 'border-emerald-600/40 bg-emerald-600 text-white dark:border-emerald-400/50 dark:bg-emerald-500 dark:text-slate-950'
+              : isVip
+                ? 'border-emerald-600/35 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:border-emerald-400/35 dark:text-emerald-300 dark:hover:bg-emerald-400/15'
+                : 'border-border-hairline bg-surface-raised text-slate-700 hover:bg-surface-card-hover hover:text-slate-900 dark:text-slate-200 dark:hover:text-white'
+          }`}
+        >
+          {isVip ? (
+            <Crown size={15} strokeWidth={1.7} />
+          ) : (
+            <MonitorPlay size={16} strokeWidth={1.7} />
+          )}
+          <span className="hidden sm:inline">
+            {!user ? 'Gói Pro' : isVip ? 'Pro Stage' : 'Nâng cấp Pro'}
+          </span>
+          {isVip && !isProStageOpen && (
+            <span className="hidden md:inline text-[11px] font-medium opacity-80">
+              VIP
+            </span>
+          )}
+        </button>
 
         {/* Nút Nghe nhạc chung (Jam Room) */}
         <button
@@ -122,10 +173,21 @@ export const TopNav: React.FC<TopNavProps> = ({ onMenuClick }) => {
             <div aria-hidden="true" className="hidden sm:flex h-9 w-9 items-center justify-center rounded-full bg-surface-raised text-slate-700 dark:text-slate-300">
               <User className="w-4 h-4" strokeWidth={1.7} />
             </div>
-            <div className="hidden 2xl:block text-left max-w-[160px]">
-              <span className="block text-xs font-medium text-slate-900 dark:text-white leading-tight truncate">
-                {user.fullName}
-              </span>
+            <div className="hidden 2xl:block text-left max-w-[190px]">
+              <div className="flex items-center gap-1.5">
+                <span className="block text-xs font-medium text-slate-900 dark:text-white leading-tight truncate">
+                  {user.fullName}
+                </span>
+                <span
+                  className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                    isVip
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-200/80 text-slate-700 dark:bg-white/10 dark:text-slate-300'
+                  }`}
+                >
+                  {isVip ? 'Pro' : 'Thường'}
+                </span>
+              </div>
               <span className="block text-xs text-slate-600 dark:text-slate-400 truncate">
                 {user.email}
               </span>

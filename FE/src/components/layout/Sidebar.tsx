@@ -46,7 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onMobileClose })
         <button type="button" onClick={() => { toggleAiDrawer(); onMobileClose(); }} aria-expanded={isAiDrawerOpen} className={item(isAiDrawerOpen)}><MessageCircle size={19} strokeWidth={1.7} /><span>Trò chuyện</span></button>
       </nav>
       <div className="mt-7 border-t border-border-hairline pt-5">
-        <div className="mb-2 flex items-center justify-between px-3"><h2 className="text-xs font-medium text-slate-600 dark:text-slate-400">Danh sách phát</h2><button type="button" aria-label="Tạo danh sách từ bài đang chọn" aria-expanded={creating} onClick={() => setCreating(!creating)} className="flex h-11 w-11 items-center justify-center"><Plus size={17} /></button></div>
+        <div className="mb-2 flex min-h-11 items-center justify-between px-3"><h2 className="text-xs font-medium text-slate-600 dark:text-slate-400">Danh sách phát</h2>{(playlists.length > 0 || creating) && <button type="button" aria-label="Tạo danh sách từ bài đang chọn" aria-expanded={creating} onClick={() => setCreating(!creating)} className="flex h-11 w-11 items-center justify-center"><Plus size={17} /></button>}</div>
         {creating && <form className="mb-3 space-y-2 px-2" onSubmit={e => { e.preventDefault(); if (!title.trim()) return; createPlaylist(title); setTitle(''); setCreating(false); onMobileClose(); }}><label className="text-xs text-slate-700 dark:text-slate-300" htmlFor="playlist-name">Tên danh sách (thêm bài đang chọn)</label><input autoFocus id="playlist-name" maxLength={80} required value={title} onChange={e => setTitle(e.target.value)} className="min-h-11 w-full rounded-lg border border-border-hairline bg-transparent px-3 py-2 text-base text-slate-900 dark:text-white" /><button type="submit" className="min-h-11 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-xs font-semibold text-white transition-colors">Tạo danh sách</button></form>}
         {isAuthenticated && (
           <button type="button" aria-current={isLikedNav ? 'page' : undefined} className={item(isLikedNav)} onClick={() => navigate('library', true)}>
@@ -69,7 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onMobileClose })
               className="mt-1 flex w-full items-center gap-2 rounded-lg border border-dashed border-border-hairline px-3 py-2.5 text-xs font-medium text-slate-600 transition-colors hover:border-emerald-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:border-emerald-400 dark:hover:text-emerald-400"
             >
               <Plus size={16} strokeWidth={1.7} />
-              <span>+ Tạo danh sách phát</span>
+              <span>Tạo danh sách phát</span>
             </button>
           )
         )}

@@ -1,39 +1,14 @@
 'use client';
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { X, Mic2, Disc } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
-import { LyricLine } from '../../types/music';
 import { usePanelFocus } from '../../hooks/usePanelFocus';
+import { useSongLyrics } from '../../hooks/useSongLyrics';
 import { preferredScrollBehavior } from '../../lib/motion';
-import { fetchSongLyrics } from '../../lib/api-client';
-
-function parseLrcText(text: string): LyricLine[] {
-  const parsed: LyricLine[] = [];
-  const lines = text.split('\n');
-  lines.forEach((line) => {
-    const match = line.match(/\[(\d{2}):(\d{2})\.(\d{2,3})\](.*)/);
-    if (match) {
-      const minutes = parseInt(match[1], 10);
-      const seconds = parseInt(match[2], 10);
-      const rawFrac = match[3];
-      const fractional =
-        rawFrac.length === 3
-          ? parseInt(rawFrac, 10) / 1000
-          : parseInt(rawFrac, 10) / 100;
-      const totalSecs = minutes * 60 + seconds + fractional;
-      parsed.push({
-        time: totalSecs,
-        text: match[4].trim(),
-      });
-    }
-  });
-  return parsed;
-}
 
 export const KaraokeLyricsModal: React.FC = () => {
   const currentSong = useAudioStore((s) => s.currentSong);
-  const currentTime = useAudioStore((s) => s.currentTime);
   const isLyricsOpen = useAudioStore((s) => s.isLyricsOpen);
   const toggleLyrics = useAudioStore((s) => s.toggleLyrics);
   const seekTo = useAudioStore((s) => s.seekTo);
@@ -41,112 +16,22 @@ export const KaraokeLyricsModal: React.FC = () => {
   const panelRef = useRef<HTMLDivElement>(null);
   usePanelFocus(panelRef, isLyricsOpen, true);
 
-  const [lyricsState, setLyricsState] = useState<{
-    key: string;
-    lines: LyricLine[];
-    isSynced: boolean;
-    plainLyrics: string | null;
-    status?: 'ready' | 'error';
-  }>({ key: '', lines: [], isSynced: true, plainLyrics: null });
-  const [offsetsBySong, setOffsetsBySong] = useState<Record<string, number>>({});
-  const [retry, setRetry] = useState(0);
-  const songId = currentSong?.id ?? '';
-  const lyricOffset = offsetsBySong[songId] ?? 0;
-  const lyricsUrl = currentSong?.lyricsUrl;
+  const {
+    lines: lyricsLines,
+    plainLines,
+    isSynced,
+    status,
+    activeIndex,
+    offset: lyricOffset,
+    adjustOffset: adjustLyricOffset,
+    resetOffset: resetLyricOffset,
+    retry,
+  } = useSongLyrics(currentSong, isLyricsOpen);
+
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
-  const isSynced = lyricsState.key === songId ? lyricsState.isSynced : true;
-  const lyricsLines =
-    lyricsState.key === songId && isSynced ? lyricsState.lines : [];
-  const plainLines =
-    lyricsState.key === songId && !isSynced
-      ? lyricsState.plainLyrics && lyricsState.plainLyrics.trim().length > 0
-        ? lyricsState.plainLyrics.split(/\r?\n/)
-        : lyricsState.lines.map((line) => line.text)
-      : [];
   const hasDisplayableLyrics = isSynced
     ? lyricsLines.length > 0
     : plainLines.some((line) => line.trim().length > 0);
-
-  // Load 2-tier lyrics only when modal is open so mount never aborts an unused pre-fetch
-  useEffect(() => {
-    if (!isLyricsOpen || (!songId && !lyricsUrl)) return;
-    const controller = new AbortController();
-
-    void (async () => {
-      if (songId) {
-        const apiLyrics = await fetchSongLyrics(songId, controller.signal);
-        if (controller.signal.aborted) return;
-        if (apiLyrics) {
-          const synced = apiLyrics.isSynced !== false;
-          if (synced && apiLyrics.lines.length > 0) {
-            setLyricsState({
-              key: songId,
-              lines: apiLyrics.lines,
-              isSynced: true,
-              plainLyrics: null,
-              status: 'ready',
-            });
-            return;
-          }
-          const hasPlain =
-            !synced &&
-            ((typeof apiLyrics.plainLyrics === 'string' &&
-              apiLyrics.plainLyrics.trim().length > 0) ||
-              apiLyrics.lines.length > 0);
-          if (hasPlain) {
-            setLyricsState({
-              key: songId,
-              lines: apiLyrics.lines,
-              isSynced: false,
-              plainLyrics: apiLyrics.plainLyrics ?? null,
-              status: 'ready',
-            });
-            return;
-          }
-        }
-      }
-
-      if (!lyricsUrl) {
-        if (!controller.signal.aborted) {
-          setLyricsState({
-            key: songId,
-            lines: [],
-            isSynced: true,
-            plainLyrics: null,
-            status: 'ready',
-          });
-        }
-        return;
-      }
-
-      try {
-        const res = await fetch(lyricsUrl, { signal: controller.signal });
-        if (!res.ok) throw new Error('Lyrics unavailable');
-        const text = await res.text();
-        if (!controller.signal.aborted) {
-          setLyricsState({
-            key: songId,
-            lines: parseLrcText(text),
-            isSynced: true,
-            plainLyrics: null,
-            status: 'ready',
-          });
-        }
-      } catch {
-        if (!controller.signal.aborted) {
-          setLyricsState({
-            key: songId,
-            lines: [],
-            isSynced: true,
-            plainLyrics: null,
-            status: 'error',
-          });
-        }
-      }
-    })();
-
-    return () => controller.abort();
-  }, [isLyricsOpen, songId, lyricsUrl, retry]);
 
   useEffect(() => {
     if (!isLyricsOpen) return;
@@ -155,36 +40,10 @@ export const KaraokeLyricsModal: React.FC = () => {
     return () => window.removeEventListener('keydown', close);
   }, [isLyricsOpen, toggleLyrics]);
 
-  const adjustLyricOffset = (delta: number) => {
-    if (!songId) return;
-    setOffsetsBySong((prev) => {
-      const next = Math.max(-60, Math.min(60, Math.round(((prev[songId] ?? 0) + delta) * 10) / 10));
-      return { ...prev, [songId]: next };
-    });
-  };
-
-  const resetLyricOffset = () => {
-    if (!songId) return;
-    setOffsetsBySong((prev) => ({ ...prev, [songId]: 0 }));
-  };
-
   const formattedOffset =
     lyricOffset === 0
       ? '0.0s'
       : `${lyricOffset > 0 ? '+' : ''}${lyricOffset.toFixed(1)}s`;
-
-  // Determine which line is currently active (Tier 1 synced lyrics only)
-  const syncedTime = Math.max(0, currentTime + lyricOffset);
-  let activeIndex = -1;
-  if (isSynced) {
-    for (let i = 0; i < lyricsLines.length; i++) {
-      if (syncedTime >= lyricsLines[i].time) {
-        activeIndex = i;
-      } else {
-        break;
-      }
-    }
-  }
 
   // Scroll active line into view smoothly ONLY when activeIndex changes or modal opens
   useEffect(() => {
@@ -298,10 +157,14 @@ export const KaraokeLyricsModal: React.FC = () => {
         {!hasDisplayableLyrics ? (
           <div className="text-slate-600 dark:text-slate-400 text-sm my-auto flex flex-col items-center gap-3">
             <p>
-              {!songId && !lyricsUrl ? 'Bài hát này chưa có lời đồng bộ.' : lyricsState.key !== songId ? 'Đang tải lời bài hát…' : lyricsState.status === 'error' ? 'Không tải được lời bài hát.' : 'Bài hát này chưa có lời đồng bộ.'}
+              {status === 'loading'
+                ? 'Đang tải lời bài hát…'
+                : status === 'error'
+                  ? 'Không tải được lời bài hát.'
+                  : 'Bài hát này chưa có lời đồng bộ.'}
             </p>
-            {lyricsState.key === songId && lyricsState.status === 'error' && (
-              <button type="button" className="min-h-11 rounded-lg border border-border-hairline px-4 py-2 text-sm font-medium text-slate-900 dark:text-white hover:bg-surface-card-hover transition-colors" onClick={() => setRetry(n => n + 1)}>
+            {status === 'error' && (
+              <button type="button" className="min-h-11 rounded-lg border border-border-hairline px-4 py-2 text-sm font-medium text-slate-900 dark:text-white hover:bg-surface-card-hover transition-colors" onClick={retry}>
                 Thử lại
               </button>
             )}

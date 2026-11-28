@@ -54,6 +54,8 @@ interface AudioStore {
   crossfadeEnabled: boolean;
   crossfadeDuration: number;
   isCrossfading: boolean;
+  activeDeck: 'A' | 'B';
+  transitionDirection: 'next' | 'prev' | 'jump';
 
   // Actions
   setCurrentSong: (song: Song) => void;
@@ -76,6 +78,7 @@ interface AudioStore {
   toggleCrossfade: () => void;
   setCrossfadeDuration: (seconds: number) => void;
   setIsCrossfading: (isCrossfading: boolean) => void;
+  setActiveDeck: (deck: 'A' | 'B') => void;
 
   // Modals & search sync
   toggleLyrics: () => void;
@@ -110,6 +113,8 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
   crossfadeEnabled: true,
   crossfadeDuration: 5,
   isCrossfading: false,
+  activeDeck: 'A',
+  transitionDirection: 'jump',
   setPlaybackError: (playbackError) => set({ playbackError, ...(playbackError ? { isPlaying: false } : {}) }),
   setView: (view, likedSection = false) => set((s) => ({
     view,
@@ -280,6 +285,7 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
           : {}),
         currentTime: 0,
         seekTarget: 0,
+        transitionDirection: 'jump',
       };
     });
 
@@ -321,7 +327,11 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
   nextSong: () => {
     const { queue, currentSong, isShuffle, repeatMode } = get();
     if (!queue.length) return;
-    set({ playbackError: null, playbackRequest: get().playbackRequest + 1 });
+    set({
+      playbackError: null,
+      playbackRequest: get().playbackRequest + 1,
+      transitionDirection: 'next',
+    });
 
     const currentIdx = queue.findIndex((s) => s.id === currentSong?.id);
     if (currentIdx === queue.length - 1 && repeatMode === 'off') {
@@ -348,7 +358,11 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
 
   prevSong: () => {
     const { queue, currentSong, currentTime } = get();
-    set({ playbackError: null, playbackRequest: get().playbackRequest + 1 });
+    set({
+      playbackError: null,
+      playbackRequest: get().playbackRequest + 1,
+      transitionDirection: 'prev',
+    });
     if (currentTime > 3) {
       set({ currentTime: 0, seekTarget: 0 });
       return;
@@ -473,6 +487,7 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
       };
     }),
   setIsCrossfading: (isCrossfading: boolean) => set({ isCrossfading }),
+  setActiveDeck: (activeDeck: 'A' | 'B') => set({ activeDeck }),
   resetFilters: () =>
     set({
       searchQuery: '',

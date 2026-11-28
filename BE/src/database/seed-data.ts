@@ -1,7 +1,11 @@
+import { scryptSync } from 'node:crypto';
 import {
+  DEMO_PRO_USER_ID,
   DEMO_USER_ID,
   type MoodType,
+  type SubscriptionPlanRecord,
   type UserRecord,
+  type UserSubscriptionRecord,
 } from '../common/types/domain.types.js';
 
 export interface SeedSongRecord {
@@ -35,6 +39,9 @@ export interface SeedPlaylistRecord {
 }
 
 const BASE_SEED_TIME = new Date('2026-11-18T00:00:00.000Z');
+const DEMO_PRO_SALT = 'dmptify2026pro00';
+const DEMO_PRO_PASSWORD_HASH = `${DEMO_PRO_SALT}:${scryptSync('pro123456', DEMO_PRO_SALT, 64).toString('hex')}`;
+const DEMO_PRO_VIP_EXPIRES_AT = new Date('2027-11-20T00:00:00.000Z');
 
 export const INITIAL_USER: UserRecord = {
   id: DEMO_USER_ID,
@@ -47,6 +54,33 @@ export const INITIAL_USER: UserRecord = {
   planTier: 'FREE',
   vipExpiresAt: null,
   createdAt: BASE_SEED_TIME,
+};
+
+export const INITIAL_PRO_USER: UserRecord = {
+  id: DEMO_PRO_USER_ID,
+  email: 'pro.dat.nguyen@dtu.edu.vn',
+  passwordHash: DEMO_PRO_PASSWORD_HASH,
+  fullName: 'Nguyễn Tuấn Đạt',
+  avatarUrl: null,
+  googleId: 'mock-google:pro.dat.nguyen@dtu.edu.vn',
+  role: 'USER',
+  planTier: 'VIP',
+  vipExpiresAt: DEMO_PRO_VIP_EXPIRES_AT,
+  createdAt: BASE_SEED_TIME,
+};
+
+export const INITIAL_PRO_SUBSCRIPTION: UserSubscriptionRecord = {
+  id: 'sub-demo-pro-01',
+  userId: DEMO_PRO_USER_ID,
+  planCode: 'pro-yearly',
+  paymentTxnId: null,
+  status: 'ACTIVE',
+  startsAt: BASE_SEED_TIME,
+  expiresAt: DEMO_PRO_VIP_EXPIRES_AT,
+  autoRenew: false,
+  cancelledAt: null,
+  createdAt: BASE_SEED_TIME,
+  updatedAt: BASE_SEED_TIME,
 };
 
 // Strictly for NODE_ENV === 'test' deterministic unit/E2E assertions.
@@ -469,3 +503,64 @@ export const MOOD_DEFAULT_COVER: Record<MoodType, string> = {
     'https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/80/bc/67/80bc6745-2237-0025-d13e-fb1874b2b39a/886449935581.jpg/600x600bb.jpg',
   focus: 'https://i.ytimg.com/vi/roWTJfex8Ks/maxresdefault.jpg',
 };
+
+export const INITIAL_SUBSCRIPTION_PLANS: SubscriptionPlanRecord[] = [
+  {
+    code: 'pro-monthly',
+    name: 'DMPTiFy Pro · 1 Tháng',
+    description:
+      'Trải nghiệm sân khấu điện ảnh Pro Stage, MV nền trực tiếp và ánh sáng viền theo nhịp BPM trong 30 ngày.',
+    priceVnd: 49000,
+    durationDays: 30,
+    savingsPercent: 0,
+    badgeText: null,
+    features: [
+      'Sân khấu toàn màn hình Pro Stage',
+      'MV YouTube phát trực tiếp làm nền',
+      'Ánh sáng viền 4 cạnh đập theo BPM',
+      'Lời bài hát trồi dòng Rising Lyrics',
+      'Đồng bộ cấu hình Pro theo tài khoản',
+    ],
+    isRecommended: false,
+    isActive: true,
+    sortOrder: 1,
+  },
+  {
+    code: 'pro-quarterly',
+    name: 'DMPTiFy Pro · 3 Tháng',
+    description:
+      'Gói 90 ngày tối ưu cho học tập và nghe nhạc hằng ngày với đầy đủ hiệu ứng chuyển bài Cover Flow 3D.',
+    priceVnd: 129000,
+    durationDays: 90,
+    savingsPercent: 12,
+    badgeText: 'Phổ biến nhất',
+    features: [
+      'Toàn bộ quyền lợi Pro Stage trong 90 ngày',
+      'Tiết kiệm 12% so với gia hạn từng tháng',
+      'Tùy biến không giới hạn lớp kính nổi & Blur/Dim',
+      'Ưu tiên trải nghiệm các chủ đề chuyển cảnh mới',
+    ],
+    isRecommended: true,
+    isActive: true,
+    sortOrder: 2,
+  },
+  {
+    code: 'pro-yearly',
+    name: 'DMPTiFy Pro · 1 Năm',
+    description:
+      'Đồng hành trọn vẹn 365 ngày với không gian âm nhạc điện ảnh và toàn bộ nâng cấp Pro tương lai.',
+    priceVnd: 499000,
+    durationDays: 365,
+    savingsPercent: 15,
+    badgeText: 'Tiết kiệm nhất',
+    features: [
+      'Toàn bộ quyền lợi Pro Stage suốt 365 ngày',
+      'Tiết kiệm 15% chi phí cả năm',
+      'Đồng bộ tùy biến sân khấu trên mọi thiết bị',
+      'Huy hiệu VIP Pro và quyền truy cập sớm tính năng mới',
+    ],
+    isRecommended: false,
+    isActive: true,
+    sortOrder: 3,
+  },
+];

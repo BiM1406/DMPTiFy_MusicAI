@@ -165,6 +165,18 @@ summary:focus-visible,
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+
+  .pro-enter-next,
+  .pro-enter-prev,
+  .pro-enter-jump,
+  .pro-enter-fade,
+  .pro-rise-in {
+    animation-name: pro-enter-fade;
+  }
+
+  .pro-edge-pulse {
+    animation-play-state: paused;
+  }
 }
 
 /* Custom Scrollbar */
@@ -257,6 +269,182 @@ summary:focus-visible,
 
 .slide-in-from-right {
   animation-name: slideInFromRight;
+}
+
+/* Pro Stage Glass & Motion Utilities (GPU-composited only) */
+.pro-glass {
+  background-color: var(--pro-glass-bg);
+  border: 1px solid var(--pro-glass-border);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-radius: 20px;
+}
+
+@keyframes pro-edge-pulse {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.015);
+  }
+}
+
+.pro-edge-pulse {
+  animation-name: pro-edge-pulse;
+  animation-duration: var(--pro-beat-duration);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  transition: opacity 420ms ease, --pro-edge-color 700ms ease;
+  will-change: transform, opacity;
+}
+
+.pro-edge-paused {
+  animation-play-state: paused;
+}
+
+@keyframes pro-enter-next {
+  from {
+    opacity: 0;
+    transform: perspective(1000px) translateX(28px) rotateY(-8deg) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1000px) translateX(0) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes pro-enter-prev {
+  from {
+    opacity: 0;
+    transform: perspective(1000px) translateX(-28px) rotateY(8deg) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1000px) translateX(0) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes pro-cover-flow-next {
+  from {
+    opacity: 0;
+    transform: perspective(1000px) translateX(44px) rotateY(-14deg) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1000px) translateX(0) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes pro-cover-flow-prev {
+  from {
+    opacity: 0;
+    transform: perspective(1000px) translateX(-44px) rotateY(14deg) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1000px) translateX(0) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes pro-enter-jump {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pro-enter-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pro-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pro-enter-next,
+.pro-enter-prev,
+.pro-enter-jump,
+.pro-enter-fade,
+.pro-rise-in {
+  animation-duration: var(--pro-transition-ms);
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.pro-enter-next {
+  animation-name: pro-enter-next;
+}
+
+.pro-enter-prev {
+  animation-name: pro-enter-prev;
+}
+
+.pro-enter-jump {
+  animation-name: pro-enter-jump;
+}
+
+.pro-enter-fade {
+  animation-name: pro-enter-fade;
+}
+
+.pro-rise-in {
+  animation-name: pro-rise-in;
+}
+
+[data-pro-transition="cover-flow-3d"] .pro-enter-next {
+  animation-name: pro-cover-flow-next;
+}
+
+[data-pro-transition="cover-flow-3d"] .pro-enter-prev {
+  animation-name: pro-cover-flow-prev;
+}
+
+.pro-stagger-1 {
+  animation-delay: 0ms;
+  animation-fill-mode: both;
+}
+
+.pro-stagger-2 {
+  animation-delay: 60ms;
+  animation-fill-mode: both;
+}
+
+.pro-stagger-3 {
+  animation-delay: 120ms;
+  animation-fill-mode: both;
+}
+
+[data-pro-transition="soft-fade"] .pro-enter-next,
+[data-pro-transition="soft-fade"] .pro-enter-prev,
+[data-pro-transition="soft-fade"] .pro-enter-jump,
+[data-pro-transition="soft-fade"] .pro-enter-fade,
+[data-pro-transition="soft-fade"] .pro-rise-in {
+  animation-name: pro-enter-fade;
+}
+
+[data-pro-transition="soft-fade"] .pro-stagger-1,
+[data-pro-transition="soft-fade"] .pro-stagger-2,
+[data-pro-transition="soft-fade"] .pro-stagger-3 {
+  animation-delay: 0ms;
 }
 
 /* Permanently hide Next.js dev indicator / badge */

@@ -14,11 +14,33 @@ import {
   type AuthUser,
 } from '../lib/api-client';
 import { useAudioStore } from './useAudioStore';
+import { useProUiStore } from './useProUiStore';
 
 export type AuthModalMode = 'login' | 'register';
 
 const DEFAULT_GOOGLE_SANDBOX_TOKEN =
   'mock-google:dat.nguyen@dtu.edu.vn:Nguyễn Tuấn Đạt';
+
+function syncProPreferencesSafe(): void {
+  if (typeof fetch !== 'function' || !getStoredAccessToken()) {
+    return;
+  }
+  void useProUiStore.getState().hydrateFromBackend().catch(() => undefined);
+}
+
+function syncProAccessForUser(
+  user: AuthUser | null,
+  autoOpenIfVip: boolean,
+): void {
+  if (user?.planTier === 'VIP') {
+    syncProPreferencesSafe();
+    if (autoOpenIfVip) {
+      useProUiStore.getState().openProStage();
+    }
+    return;
+  }
+  useProUiStore.getState().resetAccess();
+}
 
 async function refreshLibraryAfterAuth(): Promise<void> {
   if (typeof fetch !== 'function') {
@@ -49,7 +71,9 @@ interface AuthStore {
   closeAuthModal: () => void;
   setAuthMode: (mode: AuthModalMode) => void;
   clearAuthError: () => void;
+  setUser: (user: AuthUser | null) => void;
   hydrateAuth: (signal?: AbortSignal) => Promise<AuthUser | null>;
+  refreshUser: (signal?: AbortSignal) => Promise<AuthUser | null>;
   login: (email: string, password: string) => Promise<boolean>;
   register: (fullName: string, email: string, password: string) => Promise<boolean>;
   loginWithGoogle: (idToken?: string) => Promise<boolean>;
@@ -72,22 +96,50 @@ export const useAuthStore = create<AuthStore>((set) => ({
 
   clearAuthError: () => set({ authError: null }),
 
+  setUser: (user) => {
+    set({ user });
+    if (user?.planTier !== 'VIP') {
+      useProUiStore.getState().resetAccess();
+    }
+  },
+
   hydrateAuth: async (signal) => {
     const token = getStoredAccessToken();
     if (!token) {
       set({ user: null });
+      useProUiStore.getState().resetAccess();
       return null;
     }
 
     const res = await fetchCurrentUserDetailed(signal);
     if (res.ok) {
       set({ user: res.data });
+      if (!signal?.aborted) {
+        syncProAccessForUser(res.data, true);
+      }
       return res.data;
     }
 
     if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 404) {
       setStoredAccessToken(null);
       set({ user: null });
+      useProUiStore.getState().resetAccess();
+    }
+    return null;
+  },
+
+  refreshUser: async (signal) => {
+    const token = getStoredAccessToken();
+    if (!token) {
+      return null;
+    }
+    const res = await fetchCurrentUserDetailed(signal);
+    if (res.ok) {
+      set({ user: res.data });
+      if (res.data.planTier !== 'VIP') {
+        useProUiStore.getState().resetAccess();
+      }
+      return res.data;
     }
     return null;
   },
@@ -108,6 +160,7 @@ export const useAuthStore = create<AuthStore>((set) => ({
       authError: null,
     });
     void refreshLibraryAfterAuth();
+    syncProAccessForUser(res.data.user, true);
     return true;
   },
 
@@ -127,6 +180,7 @@ export const useAuthStore = create<AuthStore>((set) => ({
       authError: null,
     });
     void refreshLibraryAfterAuth();
+    syncProAccessForUser(res.data.user, true);
     return true;
   },
 
@@ -146,12 +200,14 @@ export const useAuthStore = create<AuthStore>((set) => ({
       authError: null,
     });
     void refreshLibraryAfterAuth();
+    syncProAccessForUser(res.data.user, true);
     return true;
   },
 
   logout: () => {
     setStoredAccessToken(null);
     set({ user: null, authError: null });
+    useProUiStore.getState().resetAccess();
     void refreshLibraryAfterAuth();
   },
 }));

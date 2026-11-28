@@ -1,8 +1,24 @@
 /* Hallmark · modern-minimal · ink-emerald */
 
+@property --pro-edge-color {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #34d399;
+}
+
 :root {
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --player-height: calc(132px + env(safe-area-inset-bottom, 0px));
+
+  /* Pro Stage Tokens */
+  --pro-edge-color: #34d399;
+  --pro-edge-opacity: 0.75;
+  --pro-beat-duration: 0.8s;
+  --pro-mv-blur: 4px;
+  --pro-mv-dim: 0.45;
+  --pro-glass-bg: rgba(11, 13, 20, 0.56);
+  --pro-glass-border: rgba(238, 240, 245, 0.14);
+  --pro-transition-ms: 700ms;
 
   /* Light Mode — Ink Ramp */
   --surface-canvas: #f8fafc;

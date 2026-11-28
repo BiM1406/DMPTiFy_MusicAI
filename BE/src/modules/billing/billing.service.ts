@@ -7,6 +7,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { VnpaySigner } from './vnpay.signer.js';
 
 export interface CreateVnpayUrlDto {
+  planCode?: string;
   amountVnd?: number;
   orderInfo?: string;
   bankCode?: string;
@@ -17,6 +18,8 @@ export interface CreateVnpayUrlResult {
   paymentUrl: string;
   txnRef: string;
   amountVnd: number;
+  planCode: string | null;
+  durationDays: number;
   provider: 'vnpay' | 'sandbox';
 }
 
@@ -63,20 +66,39 @@ export class BillingService {
     userId: string = DEMO_USER_ID,
     clientIp = '127.0.0.1',
   ): Promise<CreateVnpayUrlResult> {
-    const rawAmount = dto?.amountVnd ?? DEFAULT_VIP_PRICE_VND;
-    if (typeof rawAmount !== 'number' || !Number.isFinite(rawAmount) || rawAmount <= 0) {
-      throw new BadRequestException('amountVnd must be a positive number');
-    }
-    const amountVnd = Math.round(rawAmount);
-    if (amountVnd <= 0) {
-      throw new BadRequestException('amountVnd must be greater than 0');
+    let planCode: string | null = null;
+    let durationDays = 30;
+    let resolvedAmountVnd: number;
+    let defaultOrderInfo: string | undefined;
+
+    const requestedPlanCode = dto?.planCode?.trim();
+    if (requestedPlanCode) {
+      const plan = await this.database.findSubscriptionPlanByCode(requestedPlanCode);
+      if (!plan || !plan.isActive) {
+        throw new BadRequestException('Invalid or inactive subscription plan');
+      }
+      planCode = plan.code;
+      durationDays = plan.durationDays;
+      resolvedAmountVnd = plan.priceVnd;
+      defaultOrderInfo = `Nang cap ${plan.code} (${plan.durationDays} ngay)`;
+    } else {
+      const rawAmount = dto?.amountVnd ?? DEFAULT_VIP_PRICE_VND;
+      if (typeof rawAmount !== 'number' || !Number.isFinite(rawAmount) || rawAmount <= 0) {
+        throw new BadRequestException('amountVnd must be a positive number');
+      }
+      const rounded = Math.round(rawAmount);
+      if (rounded <= 0) {
+        throw new BadRequestException('amountVnd must be greater than 0');
+      }
+      resolvedAmountVnd = rounded;
     }
 
     const txnRef = `DMP${Date.now()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     await this.database.createPaymentTransaction({
       txnRef,
       userId,
-      amountVnd,
+      amountVnd: resolvedAmountVnd,
+      ...(planCode ? { planCode, durationDays } : {}),
     });
 
     const configuredTmn = this.config.vnpayTmnCode?.trim() ?? '';
@@ -99,10 +121,14 @@ export class BillingService {
       vnp_Version: '2.1.0',
       vnp_Command: 'pay',
       vnp_TmnCode: tmnCode,
-      vnp_Amount: amountVnd * 100,
+      vnp_Amount: resolvedAmountVnd * 100,
       vnp_CurrCode: 'VND',
       vnp_TxnRef: txnRef,
-      vnp_OrderInfo: dto?.orderInfo?.trim() || `Nang cap DMPTiFy VIP 30 ngay - ${txnRef}`,
+      vnp_OrderInfo:
+        dto?.orderInfo?.trim() ||
+        (defaultOrderInfo
+          ? `${defaultOrderInfo} - ${txnRef}`
+          : `Nang cap DMPTiFy VIP ${durationDays} ngay - ${txnRef}`),
       vnp_OrderType: 'other',
       vnp_Locale: dto?.locale === 'en' ? 'en' : 'vn',
       vnp_ReturnUrl: returnUrl,
@@ -119,7 +145,9 @@ export class BillingService {
     return {
       paymentUrl,
       txnRef,
-      amountVnd,
+      amountVnd: resolvedAmountVnd,
+      planCode,
+      durationDays,
       provider,
     };
   }
@@ -160,7 +188,8 @@ export class BillingService {
       vnpTransactionNo,
       rawIpnPayload: { ...query },
       paidStatus,
-      vipDays: isSuccess ? 30 : undefined,
+      vipDays: isSuccess ? (txn.durationDays ?? 30) : undefined,
+      ...(txn.planCode ? { planCode: txn.planCode } : {}),
     });
 
     if (result.outcome === 'NOT_FOUND') {

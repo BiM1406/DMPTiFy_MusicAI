@@ -16,8 +16,11 @@ import {
   MessageCircle,
   PictureInPicture2,
   Layers,
+  Maximize2,
 } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
+import { useAuthStore } from '../../store/useAuthStore';
+import { useProUiStore } from '../../store/useProUiStore';
 import { CoverImage } from '../common/CoverImage';
 import { resolveEmbeddableSong } from '../../lib/api-client';
 import { useTabVisibility } from '../../hooks/useTabVisibility';
@@ -57,7 +60,14 @@ const CrossfadeControl: React.FC = () => {
   }, [isOpen]);
 
   return (
-    <div ref={containerRef} className="relative flex items-center">
+    <div
+      ref={containerRef}
+      className={`relative flex h-10 shrink-0 items-center rounded-lg border transition-colors ${
+        crossfadeEnabled && crossfadeDuration > 0
+          ? 'border-emerald-500/25 bg-emerald-500/10'
+          : 'border-transparent hover:bg-slate-100 dark:hover:bg-white/5'
+      }`}
+    >
       <button
         type="button"
         onClick={toggleCrossfade}
@@ -72,14 +82,14 @@ const CrossfadeControl: React.FC = () => {
             : 'Bật Crossfade chuyển bài mượt'
         }
         aria-pressed={crossfadeEnabled}
-        className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-95 ${
+        className={`flex h-10 w-9 items-center justify-center rounded-l-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
           crossfadeEnabled && crossfadeDuration > 0
-            ? 'text-emerald-500 font-semibold bg-emerald-500/10'
-            : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5'
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : 'text-slate-600 dark:text-slate-400'
         }`}
       >
         <Layers
-          size={18}
+          size={17}
           className={
             isCrossfading ? 'motion-safe:animate-pulse text-emerald-400' : ''
           }
@@ -93,10 +103,10 @@ const CrossfadeControl: React.FC = () => {
         aria-label="Cài đặt thời gian hòa âm Crossfade"
         title="Chỉnh thời gian hòa âm (0s - 12s)"
         aria-expanded={isOpen}
-        className={`-ml-2 flex h-6 items-center px-1.5 rounded-full text-[11px] font-mono font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-95 ${
+        className={`flex h-10 items-center rounded-r-lg pl-0.5 pr-2 text-[11px] font-mono tabular-nums font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
           crossfadeEnabled && crossfadeDuration > 0
-            ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30'
-            : 'bg-slate-200 dark:bg-white/10 text-slate-500 dark:text-slate-400 hover:bg-slate-300 dark:hover:bg-white/15'
+            ? 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/15'
+            : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/10'
         }`}
       >
         {crossfadeEnabled && crossfadeDuration > 0 ? `${crossfadeDuration}s` : '0s'}
@@ -231,6 +241,18 @@ export const BottomPlayer: React.FC = () => {
   const setPlaybackError = useAudioStore((s) => s.setPlaybackError);
   const playbackRequest = useAudioStore((s) => s.playbackRequest);
   const crossfadeDuration = useAudioStore((s) => s.crossfadeDuration);
+  const activeDeck = useAudioStore((s) => s.activeDeck);
+  const isCrossfading = useAudioStore((s) => s.isCrossfading);
+
+  const isProStageOpen = useProUiStore((s) => s.isProStageOpen);
+  const showMvBackground = useProUiStore((s) => s.showMvBackground);
+  const lowPowerMode = useProUiStore((s) => s.lowPowerMode);
+  const mvBlur = useProUiStore((s) => s.mvBlur);
+  const isVip = useAuthStore((s) => s.user?.planTier === 'VIP');
+
+  useEffect(() => {
+    useAudioStore.getState().setActiveDeck(activeDeckRef.current);
+  }, []);
 
   const songId = currentSong?.id;
   const ytVideoId = extractYoutubeVideoId(currentSong);
@@ -402,6 +424,7 @@ export const BottomPlayer: React.FC = () => {
           // Ignore
         }
         activeDeckRef.current = incomingDeck;
+        useAudioStore.getState().setActiveDeck(incomingDeck);
         handshakeActiveRef.current = false;
         handshakeBlendingRef.current = false;
         isCrossfadingRef.current = false;
@@ -458,6 +481,7 @@ export const BottomPlayer: React.FC = () => {
 
           // Swap active deck reference and advance store song
           activeDeckRef.current = incomingDeck;
+          useAudioStore.getState().setActiveDeck(incomingDeck);
           crossfadeTriggeredRef.current = null;
           useAudioStore.getState().nextSong();
 
@@ -664,12 +688,13 @@ export const BottomPlayer: React.FC = () => {
 
       const initDeck = (deck: 'A' | 'B', hostId: string) => {
         return new yt.Player(hostId, {
-          width: '160',
-          height: '90',
+          width: '100%',
+          height: '100%',
           playerVars: {
             controls: 0,
             disablekb: 1,
             fs: 0,
+            modestbranding: 1,
             playsinline: 1,
             rel: 0,
           },
@@ -832,11 +857,34 @@ export const BottomPlayer: React.FC = () => {
 
     // If active player is already playing this video (e.g. smoothly transitioned via crossfade), do not restart
     if (activeLoadedRef.current !== ytVideoId) {
-      activeLoadedRef.current = ytVideoId;
-      ytErroredRef.current = false;
+      if (blendTimerRef.current) {
+        clearInterval(blendTimerRef.current);
+        blendTimerRef.current = null;
+      }
+      if (handshakeTimeoutRef.current) {
+        clearTimeout(handshakeTimeoutRef.current);
+        handshakeTimeoutRef.current = null;
+      }
+      handshakeActiveRef.current = false;
+      handshakeBlendingRef.current = false;
+      isBlendingRef.current = false;
       isCrossfadingRef.current = false;
       useAudioStore.getState().setIsCrossfading(false);
       crossfadeTriggeredRef.current = null;
+
+      const inactivePlayer = getInactivePlayer();
+      if (inactivePlayer && isInactiveReady()) {
+        try {
+          inactivePlayer.pauseVideo();
+          inactivePlayer.setVolume(0);
+          inactivePlayer.mute();
+        } catch {
+          // Ignore
+        }
+      }
+
+      activeLoadedRef.current = ytVideoId;
+      ytErroredRef.current = false;
 
       const store = useAudioStore.getState();
       const startSeconds =
@@ -849,7 +897,17 @@ export const BottomPlayer: React.FC = () => {
       store.setCurrentTime(startSeconds);
 
       const baseVolume = store.isMuted ? 0 : store.volume;
-      activePlayer.setVolume(Math.round(baseVolume * 100));
+      try {
+        if (store.isMuted || store.volume === 0) {
+          activePlayer.setVolume(0);
+          activePlayer.mute();
+        } else {
+          activePlayer.unMute();
+          activePlayer.setVolume(Math.round(baseVolume * 100));
+        }
+      } catch {
+        // Ignore transient volume errors
+      }
 
       if (isPlaying) {
         activePlayer.loadVideoById(ytVideoId, startSeconds);
@@ -1068,7 +1126,7 @@ export const BottomPlayer: React.FC = () => {
         onClick={openDocumentPip}
         aria-label="Thu nhỏ trình phát nổi (Picture-in-Picture)"
         title="Picture-in-Picture khi đổi tab"
-        className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5 transition-colors"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5 transition-colors"
       >
         <PictureInPicture2 size={18} />
       </button>
@@ -1077,9 +1135,9 @@ export const BottomPlayer: React.FC = () => {
         onClick={toggleLyrics}
         aria-label="Lời bài hát Karaoke"
         aria-expanded={isLyricsOpen}
-        className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors ${
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors ${
           isLyricsOpen
-            ? 'bg-emerald-500 text-slate-950'
+            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/35'
             : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5'
         }`}
       >
@@ -1090,7 +1148,7 @@ export const BottomPlayer: React.FC = () => {
         onClick={toggleAiDrawer}
         aria-label="Trò chuyện"
         aria-expanded={isAiDrawerOpen}
-        className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors ${
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors ${
           isAiDrawerOpen
             ? 'bg-slate-200 text-slate-900 dark:bg-white/10 dark:text-white'
             : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5'
@@ -1098,13 +1156,29 @@ export const BottomPlayer: React.FC = () => {
       >
         <MessageCircle size={18} />
       </button>
-      <div className="hidden lg:flex items-center gap-2">
+      {isVip && (
+        <button
+          type="button"
+          onClick={() => useProUiStore.getState().requestProStage(isVip)}
+          aria-label="Mở giao diện Pro"
+          aria-expanded={isProStageOpen}
+          title="Mở giao diện Pro (P)"
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors ${
+            isProStageOpen
+              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/35'
+              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5'
+          }`}
+        >
+          <Maximize2 size={18} />
+        </button>
+      )}
+      <div className="hidden lg:flex shrink-0 items-center gap-1.5">
         <button
           type="button"
           onClick={toggleMute}
           aria-label={isMuted ? 'Bật âm thanh' : 'Tắt âm thanh'}
           aria-pressed={isMuted}
-          className="flex h-11 w-11 items-center justify-center text-slate-600 dark:text-slate-400"
+          className="flex h-10 w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5 transition-colors"
         >
           {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
         </button>
@@ -1125,12 +1199,73 @@ export const BottomPlayer: React.FC = () => {
     </>
   );
 
+  const isMvPromoted = Boolean(
+    isVip && isProStageOpen && showMvBackground && !lowPowerMode && ytVideoId,
+  );
+
   return (
-    <footer
-      data-player
-      aria-label="Thanh phát nhạc"
-      className="fixed bottom-0 left-0 right-0 z-50 grid h-player select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 border-t border-border-hairline bg-surface-chrome px-3 transition-colors sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] sm:gap-x-3 lg:gap-x-4 lg:px-6"
-    >
+    <>
+      {/* Dual-deck YouTube IFrame Player mount hosts rendered as a sibling outside <footer data-player> so backdrop-filter in liquid-glass never breaks position:fixed and decks never remount */}
+      <div
+        aria-hidden="true"
+        data-pro-mv-host={isMvPromoted ? 'promoted' : 'standby'}
+        style={
+          isMvPromoted
+            ? ({ '--pro-mv-blur': `${mvBlur}px` } as CSSProperties)
+            : undefined
+        }
+        className={
+          isMvPromoted
+            ? 'pointer-events-none fixed inset-0 z-[55] overflow-hidden bg-black'
+            : 'pointer-events-none fixed bottom-0 right-0 z-[-1] h-[90px] w-[160px] overflow-hidden opacity-[0.01]'
+        }
+      >
+        <div
+          style={
+            isMvPromoted
+              ? { filter: 'blur(var(--pro-mv-blur, 4px))' }
+              : undefined
+          }
+          className={
+            isMvPromoted
+              ? `relative h-full w-full transition-[transform,opacity] duration-700 ease-out motion-reduce:transition-none ${
+                  isCrossfading
+                    ? 'scale-[1.04] opacity-40'
+                    : 'scale-100 opacity-100'
+                }`
+              : 'relative h-full w-full'
+          }
+        >
+          <div
+            className={
+              isMvPromoted
+                ? `absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 min-w-[177.78vh] min-h-[56.25vw] w-full h-full scale-[1.12] transition-opacity duration-700 motion-reduce:transition-none ${
+                    activeDeck === 'A' ? 'opacity-100' : 'opacity-0'
+                  }`
+                : 'absolute inset-0 h-full w-full'
+            }
+          >
+            <div id="dmptify-yt-player-a" className="h-full w-full" />
+          </div>
+          <div
+            className={
+              isMvPromoted
+                ? `absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 min-w-[177.78vh] min-h-[56.25vw] w-full h-full scale-[1.12] transition-opacity duration-700 motion-reduce:transition-none ${
+                    activeDeck === 'B' ? 'opacity-100' : 'opacity-0'
+                  }`
+                : 'absolute inset-0 h-full w-full'
+            }
+          >
+            <div id="dmptify-yt-player-b" className="h-full w-full" />
+          </div>
+        </div>
+      </div>
+
+      <footer
+        data-player
+        aria-label="Thanh phát nhạc"
+        className="fixed bottom-0 left-0 right-0 z-50 grid h-player select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 border-t border-border-hairline bg-surface-chrome px-3 transition-colors sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)] sm:gap-x-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1fr)] lg:gap-x-4 lg:px-6"
+      >
       {playbackError && (
         <div
           role="alert"
@@ -1166,15 +1301,6 @@ export const BottomPlayer: React.FC = () => {
                 )
         }
       />
-
-      {/* Off-screen dual-deck YouTube IFrame Player mount hosts (kept in viewport with 0.01 opacity to avoid Chrome background throttling) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed bottom-0 right-0 z-[-1] h-[90px] w-[160px] overflow-hidden opacity-[0.01]"
-      >
-        <div id="dmptify-yt-player-a" />
-        <div id="dmptify-yt-player-b" />
-      </div>
 
       {/* Left: Track Information */}
       <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2.5">
@@ -1219,19 +1345,19 @@ export const BottomPlayer: React.FC = () => {
         </button>
       </div>
 
-      <div className="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-1.5 sm:hidden">
+      <div className="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-0.5 sm:hidden">
         {actions}
       </div>
 
       {/* Center: Controls & Seekbar */}
-      <div className="col-span-2 row-start-2 flex w-full max-w-xl min-w-0 flex-col items-center justify-center justify-self-center sm:col-span-1 sm:col-start-2 sm:row-start-1">
+      <div className="col-span-2 row-start-2 flex w-full max-w-xl min-w-0 flex-col items-center justify-center gap-1 justify-self-center sm:col-span-1 sm:col-start-2 sm:row-start-1">
         <div className="relative z-10 flex items-center justify-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={toggleShuffle}
             aria-label="Phát ngẫu nhiên"
             aria-pressed={isShuffle}
-            className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors ${
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
               isShuffle
                 ? 'text-emerald-600 dark:text-emerald-400'
                 : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
@@ -1244,7 +1370,7 @@ export const BottomPlayer: React.FC = () => {
             type="button"
             onClick={prevSong}
             aria-label="Bài trước"
-            className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors"
           >
             <SkipBack className="w-5 h-5 fill-current" />
           </button>
@@ -1254,13 +1380,13 @@ export const BottomPlayer: React.FC = () => {
             type="button"
             onClick={togglePlay}
             aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
-            className="group flex h-11 w-11 items-center justify-center rounded-full"
+            className="group flex h-10 w-10 items-center justify-center rounded-full"
           >
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500 text-slate-950 transition-colors group-hover:bg-emerald-400">
               {isPlaying ? (
                 <Pause className="w-5 h-5 fill-slate-950" />
               ) : (
-                <Play className="w-5 h-5 fill-slate-950 translate-x-0.5" />
+                <Play className="w-5 h-5 fill-slate-950" />
               )}
             </span>
           </button>
@@ -1269,7 +1395,7 @@ export const BottomPlayer: React.FC = () => {
             type="button"
             onClick={handleManualNext}
             aria-label="Bài tiếp theo"
-            className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors"
           >
             <SkipForward className="w-5 h-5 fill-current" />
           </button>
@@ -1285,7 +1411,7 @@ export const BottomPlayer: React.FC = () => {
                   : 'tất cả'
             }`}
             aria-pressed={repeatMode !== 'off'}
-            className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors relative ${
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors relative ${
               repeatMode !== 'off'
                 ? 'text-emerald-600 dark:text-emerald-400'
                 : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
@@ -1300,11 +1426,11 @@ export const BottomPlayer: React.FC = () => {
         </div>
 
         {/* Progress Seekbar */}
-        <div className="-my-3 flex w-full items-center gap-2.5 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400 sm:-mt-3.5 sm:-mb-3">
+        <div className="flex h-5 w-full items-center gap-2.5 font-mono text-[11px] leading-none tabular-nums text-slate-600 dark:text-slate-400">
           <span className="min-w-[2.5rem] text-right">
             {formatTime(currentTime)}
           </span>
-          <div className="relative flex-1 flex items-center">
+          <div className="relative flex flex-1 items-center">
             <input
               type="range"
               aria-label="Vị trí phát"
@@ -1318,7 +1444,7 @@ export const BottomPlayer: React.FC = () => {
                   '--range-progress': `${seekProgressPercent}%`,
                 } as CSSProperties
               }
-              className="player-range w-full cursor-pointer accent-emerald-500"
+              className="player-range !h-6 w-full cursor-pointer accent-emerald-500"
             />
           </div>
           <span className="min-w-[2.5rem] text-left">
@@ -1327,10 +1453,11 @@ export const BottomPlayer: React.FC = () => {
         </div>
       </div>
 
-      <div className="hidden min-w-0 items-center justify-end gap-1.5 sm:col-start-3 sm:row-start-1 sm:flex lg:gap-2">
+      <div className="hidden min-w-0 items-center justify-end gap-1 sm:col-start-3 sm:row-start-1 sm:flex lg:gap-1.5">
         {actions}
       </div>
       {showInTabMiniPlayer && <FloatingMiniPip onClose={closeMiniPlayer} />}
-    </footer>
+      </footer>
+    </>
   );
 };

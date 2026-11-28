@@ -9,7 +9,10 @@ import { KaraokeLyricsModal } from '../components/player/KaraokeLyricsModal';
 import { AiChatDrawer } from '../components/ai/AiChatDrawer';
 import { AuthModal } from '../components/auth/AuthModal';
 import { JamRoomModal } from '../components/jam/JamRoomModal';
+import { ProStageOverlay } from '../components/pro/ProStageOverlay';
+import { ProUpgradeModal } from '../components/pro/ProUpgradeModal';
 import { useJamStore } from '../store/useJamStore';
+import { useProUiStore } from '../store/useProUiStore';
 import { useLibraryNavigation } from '../hooks/useLibraryNavigation';
 import { useBackendSync } from '../hooks/useBackendSync';
 import { useLiveSongSearch } from '../hooks/useLiveSongSearch';
@@ -21,6 +24,7 @@ export default function Home() {
   useLiveSongSearch();
 
   React.useEffect(() => {
+    useProUiStore.getState().hydrateFromStorage();
     if (typeof window !== 'undefined') {
       const jamCode = new URLSearchParams(window.location.search).get('jam');
       if (jamCode) {
@@ -58,6 +62,10 @@ export default function Home() {
 
       {/* 7. Persistent Fixed Bottom Music Player */}
       <BottomPlayer />
+
+      {/* 8. Pro Stage Fullscreen Overlay & VIP Upgrade Modal */}
+      <ProStageOverlay />
+      <ProUpgradeModal />
     </div>
   );
 }
