@@ -43,6 +43,9 @@ model User {
   vipExpiresAt DateTime? @map("vip_expires_at")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  status UserStatus @default(ACTIVE)
+  sessionVersion Int @default(0) @map("session_version")
 
   likedSongs          UserSongLike[]
   playlists           Playlist[]
@@ -50,6 +53,37 @@ model User {
   paymentTransactions PaymentTransaction[]
 
   @@map("users")
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum OtpPurpose {
+  REGISTER
+  RESET_PASSWORD
+}
+
+model AuthOtpChallenge {
+  id String @id @db.VarChar(64)
+  email String @db.VarChar(255)
+  purpose OtpPurpose
+  userId String? @map("user_id") @db.VarChar(64)
+  sessionVersion Int? @map("session_version")
+  fullName String? @map("full_name") @db.VarChar(120)
+  passwordHash String? @map("password_hash") @db.VarChar(255)
+  digest String @db.Char(64)
+  expiresAt DateTime @map("expires_at")
+  sentAt DateTime @map("sent_at")
+  windowStart DateTime @map("window_start")
+  sends Int
+  attempts Int @default(0)
+  consumedAt DateTime? @map("consumed_at")
+
+  @@unique([email, purpose])
+  @@index([expiresAt])
+  @@map("auth_otp_challenges")
 }
 
 model Song {

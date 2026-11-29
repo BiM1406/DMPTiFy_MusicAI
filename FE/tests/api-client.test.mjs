@@ -464,6 +464,23 @@ test('useAuthStore handles login, register, Google OAuth, hydrateAuth, 401 clean
   assert.ok(authRequests.some((r) => r.url.includes('/v1/auth/me')));
 });
 
+test('portal auth sends consent, remember preference, and preserves leading zeroes in OTP', async () => {
+  const calls = [];
+  const api = loadTsModule('src/lib/api-client.ts', {
+    fetch: async (url, init) => {
+      calls.push({ path: new URL(url).pathname, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ success: true, data: {} }) };
+    },
+  });
+  await api.startRegistration({ fullName: 'Listener', email: 'listener@example.test', password: 'sample password', acceptTerms: true });
+  await api.loginAccount({ email: 'listener@example.test', password: 'sample password', rememberMe: false });
+  await api.submitAuthOtp('challenge', '012345', 'replacement password');
+  assert.equal(calls[0].body.acceptTerms, true);
+  assert.equal(calls[1].body.rememberMe, false);
+  assert.equal(calls[2].path, '/api/v1/auth/reset-password');
+  assert.equal(calls[2].body.otp, '012345');
+});
+
 test('jam api methods handle create, get, join, and action', async () => {
   const requests = [];
   const api = loadTsModule('src/lib/api-client.ts', {

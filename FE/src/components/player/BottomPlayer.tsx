@@ -1,14 +1,11 @@
 'use client';
 
-import React, { useRef, useEffect, useState, useCallback, type CSSProperties } from 'react';
+import React, { useRef, useEffect, useCallback, type CSSProperties } from 'react';
 import {
   Play,
   Pause,
   SkipBack,
   SkipForward,
-  Shuffle,
-  Repeat,
-  Repeat1,
   Volume2,
   VolumeX,
   Heart,
@@ -22,6 +19,10 @@ import { CoverImage } from '../common/CoverImage';
 import { resolveEmbeddableSong } from '../../lib/api-client';
 import { useTabVisibility } from '../../hooks/useTabVisibility';
 import { FloatingMiniPip } from './FloatingMiniPip';
+import { PlaybackModeButton } from './PlaybackModeButton';
+import { createPortal } from 'react-dom';
+import { Popover } from '../common/Popover';
+import './player.css';
 import {
   extractYoutubeVideoId,
   loadYouTubeIframeApi,
@@ -30,152 +31,26 @@ import {
 
 const YT_RECOVERY_ERROR_CODES = new Set([2, 5, 100, 101, 150]);
 
-/**
- * Spotify-style Crossfade settings badge and duration slider popover
- */
-const CrossfadeControl: React.FC = () => {
-  const crossfadeEnabled = useAudioStore((s) => s.crossfadeEnabled);
-  const crossfadeDuration = useAudioStore((s) => s.crossfadeDuration);
-  const isCrossfading = useAudioStore((s) => s.isCrossfading);
-  const toggleCrossfade = useAudioStore((s) => s.toggleCrossfade);
-  const setCrossfadeDuration = useAudioStore((s) => s.setCrossfadeDuration);
-  const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
-      ) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isOpen]);
-
-  return (
-    <div ref={containerRef} className="relative flex items-center">
-      <button
-        type="button"
-        onClick={toggleCrossfade}
-        aria-label={
-          crossfadeEnabled
-            ? `Tắt chuyển bài mượt (${crossfadeDuration}s)`
-            : 'Bật chuyển bài mượt'
-        }
-        title={
-          crossfadeEnabled
-            ? `Crossfade ${crossfadeDuration}s đang bật`
-            : 'Bật Crossfade chuyển bài mượt'
-        }
-        aria-pressed={crossfadeEnabled}
-        className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-95 ${
-          crossfadeEnabled && crossfadeDuration > 0
-            ? 'text-emerald-500 font-semibold bg-emerald-500/10'
-            : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5'
-        }`}
-      >
-        <Layers
-          size={18}
-          className={
-            isCrossfading ? 'motion-safe:animate-pulse text-emerald-400' : ''
-          }
-        />
-      </button>
-
-      {/* Duration Badge & Popover Trigger */}
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
-        aria-label="Cài đặt thời gian hòa âm Crossfade"
-        title="Chỉnh thời gian hòa âm (0s - 12s)"
-        aria-expanded={isOpen}
-        className={`-ml-2 flex h-6 items-center px-1.5 rounded-full text-[11px] font-mono font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 active:scale-95 ${
-          crossfadeEnabled && crossfadeDuration > 0
-            ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/30'
-            : 'bg-slate-200 dark:bg-white/10 text-slate-500 dark:text-slate-400 hover:bg-slate-300 dark:hover:bg-white/15'
-        }`}
-      >
-        {crossfadeEnabled && crossfadeDuration > 0 ? `${crossfadeDuration}s` : '0s'}
-      </button>
-
-      {/* Popover Slider Panel */}
-      {isOpen && (
-        <div
-          role="dialog"
-          aria-label="Cài đặt chuyển bài mượt Crossfade"
-          className="absolute bottom-full mb-2 right-0 z-50 w-64 rounded-xl border border-border-hairline bg-surface-raised p-3 shadow-lg backdrop-blur-md"
-        >
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <span className="text-xs font-semibold text-slate-900 dark:text-white">
-              Hòa âm Crossfade
-            </span>
-            <span className="text-xs font-mono font-bold text-emerald-500">
-              {crossfadeEnabled && crossfadeDuration > 0
-                ? `${crossfadeDuration} giây`
-                : 'Tắt'}
-            </span>
-          </div>
-
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-3 leading-tight">
-            Chuyển bài mượt không khoảng lặng theo tiêu chuẩn Spotify Dual-Deck.
-          </p>
-
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-mono text-slate-400">0s</span>
-            <input
-              type="range"
-              min={0}
-              max={12}
-              step={1}
-              value={crossfadeEnabled ? crossfadeDuration : 0}
-              onChange={(e) => {
-                const val = parseInt(e.target.value, 10);
-                setCrossfadeDuration(val);
-              }}
-              aria-label="Thời gian hòa âm Crossfade (giây)"
-              className="player-range flex-1 cursor-pointer accent-emerald-500"
-              style={
-                {
-                  '--range-progress': `${
-                    ((crossfadeEnabled ? crossfadeDuration : 0) / 12) * 100
-                  }%`,
-                } as CSSProperties
-              }
-            />
-            <span className="text-[10px] font-mono text-slate-400">12s</span>
-          </div>
-
-          <div className="mt-2.5 flex justify-between items-center pt-2 border-t border-border-hairline text-[11px]">
-            <button
-              type="button"
-              onClick={toggleCrossfade}
-              className={`font-medium transition-colors ${
-                crossfadeEnabled
-                  ? 'text-emerald-500 hover:text-emerald-400'
-                  : 'text-slate-500 hover:text-slate-400'
-              }`}
-            >
-              {crossfadeEnabled ? 'Đang bật' : 'Đang tắt'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="text-slate-400 hover:text-slate-200 transition-colors"
-            >
-              Đóng
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
+function CrossfadeControl() {
+  const enabled = useAudioStore(s => s.crossfadeEnabled);
+  const seconds = useAudioStore(s => s.crossfadeDuration);
+  const toggle = useAudioStore(s => s.toggleCrossfade);
+  const setDuration = useAudioStore(s => s.setCrossfadeDuration);
+  return <Popover label="Cài đặt chuyển bài mượt Crossfade" className="player-crossfade"
+    panelClassName="player-crossfade-settings" side="above" pressed={enabled && seconds > 0}
+    trigger={<><Layers size={17} /><small>{enabled ? seconds : 0}s</small></>}>
+    <label>Thời gian hòa âm · {enabled ? seconds + ' giây' : 'Tắt'}
+      <input type="range" min={0} max={12} step={1} value={enabled ? seconds : 0}
+        onChange={event => setDuration(Number(event.target.value))} aria-label="Thời gian hòa âm Crossfade (giây)"
+        className="player-range" style={{ '--range-progress': (enabled ? seconds / 12 * 100 : 0) + '%' } as CSSProperties} />
+    </label>
+    <button type="button" onClick={toggle} aria-pressed={enabled}>{enabled ? 'Tắt hòa âm' : 'Bật hòa âm'}</button>
+  </Popover>;
+}
 
 export const BottomPlayer: React.FC = () => {
+  const nowPlayingRef = useRef<HTMLDialogElement>(null);
+  const toolsRef = useRef<HTMLDetailsElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   // Dual-Deck Architecture: Deck A and Deck B
@@ -200,7 +75,7 @@ export const BottomPlayer: React.FC = () => {
   const blendTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const handshakeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { showInTabMiniPlayer, openDocumentPip, closeMiniPlayer } =
+  const { pipWindow, showInTabMiniPlayer, openDocumentPip, closeMiniPlayer } =
     useTabVisibility();
 
   const currentSong = useAudioStore((s) => s.currentSong);
@@ -209,17 +84,14 @@ export const BottomPlayer: React.FC = () => {
   const duration = useAudioStore((s) => s.duration);
   const volume = useAudioStore((s) => s.volume);
   const isMuted = useAudioStore((s) => s.isMuted);
-  const isShuffle = useAudioStore((s) => s.isShuffle);
-  const repeatMode = useAudioStore((s) => s.repeatMode);
+  const playbackMode = useAudioStore(s => s.playbackMode);
+  const queue = useAudioStore(s => s.queue);
   const togglePlay = useAudioStore((s) => s.togglePlay);
-  const nextSong = useAudioStore((s) => s.nextSong);
   const prevSong = useAudioStore((s) => s.prevSong);
   const setCurrentTime = useAudioStore((s) => s.setCurrentTime);
   const setDuration = useAudioStore((s) => s.setDuration);
   const setVolume = useAudioStore((s) => s.setVolume);
   const toggleMute = useAudioStore((s) => s.toggleMute);
-  const toggleShuffle = useAudioStore((s) => s.toggleShuffle);
-  const toggleRepeat = useAudioStore((s) => s.toggleRepeat);
   const toggleLike = useAudioStore((s) => s.toggleLike);
   const toggleLyrics = useAudioStore((s) => s.toggleLyrics);
   const isLyricsOpen = useAudioStore((s) => s.isLyricsOpen);
@@ -246,26 +118,19 @@ export const BottomPlayer: React.FC = () => {
   const isInactiveReady = () =>
     activeDeckRef.current === 'A' ? readyBRef.current : readyARef.current;
 
-  // Retrieve upcoming track in the queue: queue[(currentIndex + 1) % queue.length]
-  const getUpcomingSong = useCallback(() => {
-    const { queue, currentSong: activeSong, repeatMode: activeRepeat } =
-      useAudioStore.getState();
-    if (!queue.length || !activeSong) return null;
-    if (activeRepeat === 'one') return activeSong;
-    const currentIdx = queue.findIndex((s) => s.id === activeSong.id);
-    if (currentIdx === -1) return queue[0] ?? null;
-    if (currentIdx === queue.length - 1 && activeRepeat === 'off') return null;
-    return queue[(currentIdx + 1) % queue.length] ?? null;
-  }, []);
+  useEffect(() => useAudioStore.getState().restorePlaybackMode(), []);
 
   // Pre-buffering: Inactive deck cues upcoming track in queue at 0 volume
   const prebufferNextTrack = useCallback(() => {
+    if (handshakeActiveRef.current) return;
     const inactivePlayer = getInactivePlayer();
     const inactiveReady = isInactiveReady();
     if (!inactivePlayer || !inactiveReady) return;
 
-    const upcoming = getUpcomingSong();
-    if (!upcoming) return;
+    const state = useAudioStore.getState();
+    if (state.playbackMode === 'repeat-one') return;
+    const upcoming = state.peekNextSong('ended');
+    if (!upcoming || upcoming.id === state.currentSong?.id) return;
 
     const nextYtId = extractYoutubeVideoId(upcoming);
     if (!nextYtId) return;
@@ -283,7 +148,12 @@ export const BottomPlayer: React.FC = () => {
         // Player may still be initializing
       }
     }
-  }, [getUpcomingSong]);
+  }, []);
+
+  useEffect(() => {
+    crossfadeTriggeredRef.current = null;
+    prebufferNextTrack();
+  }, [playbackMode, queue, prebufferNextTrack]);
 
   // Reset per-song error recovery state and seed initial YouTube duration
   useEffect(() => {
@@ -376,7 +246,8 @@ export const BottomPlayer: React.FC = () => {
   // Phase 2: Once outgoing reaches 0%, pause outgoing, switch active deck, unmute incoming and fade-in to base volume.
   // 100% Zero-Overlap, Zero-Leak.
   const executeSequentialHandshake = useCallback(
-    (incomingDeck: 'A' | 'B', fadeOutSec: number, fadeInSec: number) => {
+    (incomingDeck: 'A' | 'B', fadeOutSec: number, fadeInSec: number,
+      reason: 'ended' | 'manual', scheduledId: string, videoId: string) => {
       if (blendTimerRef.current) {
         clearInterval(blendTimerRef.current);
         blendTimerRef.current = null;
@@ -407,7 +278,7 @@ export const BottomPlayer: React.FC = () => {
         isCrossfadingRef.current = false;
         isBlendingRef.current = false;
         useAudioStore.getState().setIsCrossfading(false);
-        state.nextSong();
+        state.nextSong(reason);
         return;
       }
 
@@ -428,6 +299,31 @@ export const BottomPlayer: React.FC = () => {
       const initialOutVolume = baseVolume;
 
       blendTimerRef.current = setInterval(() => {
+        const latest = useAudioStore.getState();
+        const candidate = latest.peekNextSong(reason);
+        if (!latest.isPlaying || latest.playbackRequest !== state.playbackRequest ||
+            latest.playbackMode !== state.playbackMode || latest.currentSong?.id !== state.currentSong?.id ||
+            candidate?.id !== scheduledId || extractYoutubeVideoId(candidate) !== videoId) {
+          if (blendTimerRef.current) clearInterval(blendTimerRef.current);
+          blendTimerRef.current = null;
+          handshakeActiveRef.current = false;
+          handshakeBlendingRef.current = false;
+          crossfadeTriggeredRef.current = null;
+          latest.setIsCrossfading(false);
+          try {
+            incomingPlayer.mute();
+            incomingPlayer.pauseVideo();
+            outgoingPlayer.setVolume(Math.round((latest.isMuted ? 0 : latest.volume) * 100));
+          } catch {
+            // The deck may have been disposed during a source change.
+          }
+          if (latest.isPlaying && latest.playbackRequest === state.playbackRequest &&
+              latest.currentSong?.id === state.currentSong?.id && outgoingPlayer.getPlayerState?.() === 0) {
+            latest.nextSong('ended');
+          }
+          prebufferNextTrack();
+          return;
+        }
         const elapsed = Date.now() - startFadeOut;
         const progress = Math.min(1, elapsed / fadeOutMs);
         const vol = initialOutVolume * (1 - progress);
@@ -459,7 +355,7 @@ export const BottomPlayer: React.FC = () => {
           // Swap active deck reference and advance store song
           activeDeckRef.current = incomingDeck;
           crossfadeTriggeredRef.current = null;
-          useAudioStore.getState().nextSong();
+          latest.nextSong(reason);
 
           // --- PHASE 2: Fade-in incoming player ---
           const fadeInMs = Math.max(400, fadeInSec * 1000);
@@ -467,7 +363,7 @@ export const BottomPlayer: React.FC = () => {
 
           try {
             incomingPlayer.setVolume(0);
-            incomingPlayer.unMute();
+            if (!latest.isMuted && latest.volume > 0) incomingPlayer.unMute();
             incomingPlayer.playVideo();
           } catch {
             // Ignore
@@ -476,7 +372,9 @@ export const BottomPlayer: React.FC = () => {
           blendTimerRef.current = setInterval(() => {
             const inElapsed = Date.now() - startFadeIn;
             const inProgress = Math.min(1, inElapsed / fadeInMs);
-            const inVol = baseVolume * inProgress;
+            const current = useAudioStore.getState();
+            const targetVolume = current.isMuted ? 0 : current.volume;
+            const inVol = targetVolume * inProgress;
 
             try {
               incomingPlayer.setVolume(Math.round(inVol * 100));
@@ -490,7 +388,7 @@ export const BottomPlayer: React.FC = () => {
                 blendTimerRef.current = null;
               }
               try {
-                incomingPlayer.setVolume(Math.round(baseVolume * 100));
+                incomingPlayer.setVolume(Math.round(targetVolume * 100));
               } catch {
                 // Ignore
               }
@@ -500,12 +398,13 @@ export const BottomPlayer: React.FC = () => {
               isCrossfadingRef.current = false;
               isBlendingRef.current = false;
               useAudioStore.getState().setIsCrossfading(false);
+              prebufferNextTrack();
             }
           }, 30);
         }
       }, 30);
     },
-    [],
+    [prebufferNextTrack],
   );
 
   // Audio Handshake: Initiates preload on inactive player in HARD-MUTE mode and executes sequential transition
@@ -513,10 +412,14 @@ export const BottomPlayer: React.FC = () => {
     (trigger: 'auto' | 'manual', fadeOutSec: number, fadeInSec: number) => {
       if (handshakeActiveRef.current) return;
 
-      const upcoming = getUpcomingSong();
-      if (!upcoming) return;
+      const state = useAudioStore.getState();
+      const reason = trigger === 'auto' ? 'ended' : 'manual';
+      const upcoming = state.peekNextSong(reason);
       const nextYtId = extractYoutubeVideoId(upcoming);
-      if (!nextYtId) return;
+      if (!upcoming || !nextYtId || nextYtId === extractYoutubeVideoId(state.currentSong)) {
+        if (trigger === 'manual') state.nextSong();
+        return;
+      }
 
       const inactivePlayer = getInactivePlayer();
       if (!inactivePlayer || !isInactiveReady()) {
@@ -542,13 +445,14 @@ export const BottomPlayer: React.FC = () => {
       try {
         inactivePlayer.loadVideoById(nextYtId, 0);
       } catch {
+        handshakeActiveRef.current = false;
         if (trigger === 'manual') useAudioStore.getState().nextSong();
         return;
       }
 
-      executeSequentialHandshake(incomingDeck, fadeOutSec, fadeInSec);
+      executeSequentialHandshake(incomingDeck, fadeOutSec, fadeInSec, reason, upcoming.id, nextYtId);
     },
-    [getUpcomingSong, executeSequentialHandshake],
+    [executeSequentialHandshake],
   );
 
   // Mount & tear down Dual-Deck YouTube IFrame Players
@@ -563,30 +467,9 @@ export const BottomPlayer: React.FC = () => {
 
     const handleYtEnded = () => {
       const state = useAudioStore.getState();
-      const activePlayer = getActivePlayer();
-      const activeReady = isActiveReady();
-
-      if (state.repeatMode === 'one') {
-        if (activePlayer && activeReady) {
-          activePlayer.seekTo(0, true);
-          activePlayer.playVideo();
-        }
-        state.setCurrentTime(0);
-        return;
-      }
-
-      const prevId = state.currentSong?.id;
-      state.nextSong();
-      const next = useAudioStore.getState();
-      if (
-        next.isPlaying &&
-        next.currentSong?.id === prevId &&
-        activePlayer &&
-        activeReady
-      ) {
-        activePlayer.seekTo(0, true);
-        activePlayer.playVideo();
-        next.setCurrentTime(0);
+      const loadedId = activeDeckRef.current === 'A' ? loadedVideoIdARef.current : loadedVideoIdBRef.current;
+      if (state.isPlaying && loadedId === extractYoutubeVideoId(state.currentSong)) {
+        state.nextSong('ended');
       }
     };
 
@@ -936,6 +819,7 @@ export const BottomPlayer: React.FC = () => {
       // Fade-out outgoing track completely to 0%, then fade-in incoming track from 0%.
       if (
         isXfEnabled &&
+        state.playbackMode !== 'repeat-one' &&
         curDuration > xfDuration * 2 &&
         nextTime >= curDuration - Math.min(xfDuration, 3.5)
       ) {
@@ -965,7 +849,7 @@ export const BottomPlayer: React.FC = () => {
     if (handshakeActiveRef.current) return;
 
     const state = useAudioStore.getState();
-    if (!state.isPlaying || !ytVideoId) {
+    if (!state.isPlaying || !ytVideoId || !state.crossfadeEnabled || state.playbackMode === 'repeat-one') {
       state.nextSong();
       return;
     }
@@ -1017,27 +901,8 @@ export const BottomPlayer: React.FC = () => {
 
   // Song end handler for native audio
   const handleEnded = () => {
-    if (repeatMode === 'one') {
-      if (audioRef.current) {
-        audioRef.current.currentTime = 0;
-        audioRef.current
-          .play()
-          .catch(() => setPlaybackError('Không thể phát lại bài hát.'));
-      }
-    } else {
-      nextSong();
-      const next = useAudioStore.getState();
-      if (
-        next.isPlaying &&
-        next.currentSong?.id === currentSong?.id &&
-        audioRef.current
-      ) {
-        audioRef.current.currentTime = 0;
-        audioRef.current
-          .play()
-          .catch(() => setPlaybackError('Không thể phát lại bài hát.'));
-      }
-    }
+    const state = useAudioStore.getState();
+    if (state.isPlaying && state.currentSong?.id === songId) state.nextSong('ended');
   };
 
   // Format seconds to mm:ss
@@ -1128,8 +993,9 @@ export const BottomPlayer: React.FC = () => {
   return (
     <footer
       data-player
+      data-glass="player"
       aria-label="Thanh phát nhạc"
-      className="fixed bottom-0 left-0 right-0 z-50 grid h-player select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 border-t border-border-hairline bg-surface-chrome px-3 transition-colors sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] sm:gap-x-3 lg:gap-x-4 lg:px-6"
+      className="app-player relative grid h-player select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 border-t border-border-hairline bg-surface-chrome px-3 transition-colors sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] sm:gap-x-3 lg:gap-x-4 lg:px-6"
     >
       {playbackError && (
         <div
@@ -1178,14 +1044,14 @@ export const BottomPlayer: React.FC = () => {
 
       {/* Left: Track Information */}
       <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2.5">
-        <div className="relative w-8 h-8 sm:w-12 sm:h-12 rounded-lg overflow-hidden bg-slate-800 shrink-0 ring-1 ring-border-hairline">
+        <button type="button" aria-label="Mở màn hình đang phát" onClick={() => nowPlayingRef.current?.showModal()} className="relative w-11 h-11 sm:w-12 sm:h-12 rounded-lg overflow-hidden bg-surface-raised shrink-0 ring-1 ring-border-hairline">
           <CoverImage
             src={currentSong.coverUrl}
             alt=""
             sizes="48px"
             iconSize={18}
           />
-        </div>
+        </button>
 
         <div className="flex min-w-0 flex-col gap-0.5 overflow-hidden">
           <span
@@ -1219,26 +1085,17 @@ export const BottomPlayer: React.FC = () => {
         </button>
       </div>
 
-      <div className="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-1.5 sm:hidden">
-        {actions}
-      </div>
+      <details ref={toolsRef} className="player-tools relative col-start-2 row-start-1 justify-self-end sm:col-start-3 xl:hidden"
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+        onKeyDown={event => { if (event.key === 'Escape' && toolsRef.current) { toolsRef.current.open = false; toolsRef.current.querySelector('summary')?.focus(); } }}>
+        <summary className="flex min-h-11 items-center rounded-full px-3 text-sm font-semibold">Tùy chọn</summary>
+        <div data-glass="dropdown" className="absolute bottom-full right-0 mb-2 flex flex-wrap items-center justify-center gap-1 p-2">{actions}</div>
+      </details>
 
       {/* Center: Controls & Seekbar */}
       <div className="col-span-2 row-start-2 flex w-full max-w-xl min-w-0 flex-col items-center justify-center justify-self-center sm:col-span-1 sm:col-start-2 sm:row-start-1">
         <div className="relative z-10 flex items-center justify-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={toggleShuffle}
-            aria-label="Phát ngẫu nhiên"
-            aria-pressed={isShuffle}
-            className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors ${
-              isShuffle
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-            }`}
-          >
-            <Shuffle className="w-4 h-4" />
-          </button>
+          <PlaybackModeButton kind="shuffle" className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors" />
 
           <button
             type="button"
@@ -1274,29 +1131,7 @@ export const BottomPlayer: React.FC = () => {
             <SkipForward className="w-5 h-5 fill-current" />
           </button>
 
-          <button
-            type="button"
-            onClick={toggleRepeat}
-            aria-label={`Lặp: ${
-              repeatMode === 'off'
-                ? 'tắt'
-                : repeatMode === 'one'
-                  ? 'một bài'
-                  : 'tất cả'
-            }`}
-            aria-pressed={repeatMode !== 'off'}
-            className={`flex h-11 w-11 items-center justify-center rounded-lg transition-colors relative ${
-              repeatMode !== 'off'
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-            }`}
-          >
-            {repeatMode === 'one' ? (
-              <Repeat1 className="w-4 h-4" />
-            ) : (
-              <Repeat className="w-4 h-4" />
-            )}
-          </button>
+          <PlaybackModeButton kind="repeat" className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors" />
         </div>
 
         {/* Progress Seekbar */}
@@ -1327,10 +1162,28 @@ export const BottomPlayer: React.FC = () => {
         </div>
       </div>
 
-      <div className="hidden min-w-0 items-center justify-end gap-1.5 sm:col-start-3 sm:row-start-1 sm:flex lg:gap-2">
+      <div className="hidden min-w-0 items-center justify-end gap-1.5 sm:col-start-3 sm:row-start-1 xl:flex lg:gap-2">
         {actions}
       </div>
-      {showInTabMiniPlayer && <FloatingMiniPip onClose={closeMiniPlayer} />}
+      {showInTabMiniPlayer && <FloatingMiniPip onClose={closeMiniPlayer} onNext={handleManualNext} onSeek={handleSeek} standalone={false} />}
+      {pipWindow && createPortal(<FloatingMiniPip onClose={closeMiniPlayer} onNext={handleManualNext} onSeek={handleSeek} standalone />, pipWindow.document.body)}
+      <dialog ref={nowPlayingRef} data-glass="now-playing" aria-label="Đang phát" onClick={event => {
+        if (event.target === event.currentTarget) nowPlayingRef.current?.close();
+      }}>
+        <div className="flex flex-col gap-5 p-6">
+          <div className="flex items-center justify-between"><h2 className="font-semibold">Đang phát</h2><button type="button" className="min-h-11 px-3" onClick={() => nowPlayingRef.current?.close()}>Đóng</button></div>
+          <div className="relative aspect-square overflow-hidden rounded-2xl"><CoverImage src={currentSong.coverUrl} sizes="(max-width: 640px) 90vw, 420px" /></div>
+          <div><h3 className="text-2xl font-bold">{currentSong.title}</h3><p>{currentSong.artist}</p></div>
+          <input className="player-range" type="range" min={0} max={duration || 30} step={0.1} value={currentTime} onChange={handleSeek} aria-label="Vị trí phát toàn màn hình" style={{ '--range-progress': seekProgressPercent + '%' } as CSSProperties} />
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <PlaybackModeButton kind="shuffle" className="grid h-11 w-11 place-items-center rounded-lg" />
+            <button className="p-3" type="button" aria-label="Bài trước" onClick={prevSong}><SkipBack /></button>
+            <button className="rounded-full bg-emerald-700 p-3 text-white" type="button" aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'} onClick={togglePlay}>{isPlaying ? <Pause /> : <Play />}</button>
+            <button className="p-3" type="button" aria-label="Bài tiếp theo" onClick={handleManualNext}><SkipForward /></button>
+            <PlaybackModeButton kind="repeat" className="grid h-11 w-11 place-items-center rounded-lg" />
+          </div>
+        </div>
+      </dialog>
     </footer>
   );
 };

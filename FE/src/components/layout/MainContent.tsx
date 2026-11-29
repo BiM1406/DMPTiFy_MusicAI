@@ -1,10 +1,18 @@
-'use client';
+﻿'use client';
 
 import React from 'react';
-import { Play, Pause, Heart, MessageCircle, Music2, Disc, SearchX, RotateCcw, LoaderCircle } from 'lucide-react';
+import { Play, Pause, MessageCircle, Music2, SearchX, RotateCcw, LoaderCircle } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
+import { useAuthStore } from '../../store/useAuthStore';
 import { Song } from '../../types/music';
 import { CoverImage } from '../common/CoverImage';
+
+import { SongCard } from './SongCard';
+
+const moodChoices = [
+  ['all', 'Tất cả'], ['chill', 'Thư giãn & Chill'], ['sad', 'U buồn & Hoài niệm'],
+  ['acoustic', 'Mộc mạc & Thư thái'], ['energetic', 'Năng động & Vui vẻ'], ['focus', 'Tập trung cao độ'],
+] as const;
 
 function normalizeViSearch(value: string): string {
   return value
@@ -16,6 +24,15 @@ function normalizeViSearch(value: string): string {
 }
 
 export const MainContent: React.FC = () => {
+  const listener = useAuthStore(state => state.user?.fullName);
+  const trends = useAudioStore(state => state.chartsCatalog);
+  const [recent, setRecent] = React.useState<Song[]>([]);
+  React.useEffect(() => useAudioStore.subscribe((state, previous) => {
+    const song = state.currentSong;
+    if (state.isPlaying && song && (!previous.isPlaying || previous.currentSong?.id !== song.id)) {
+      setRecent(items => [song, ...items.filter(item => item.id !== song.id)].slice(0, 6));
+    }
+  }), []);
   // Use granular selectors to prevent re-renders on audio timeUpdate
   const currentSong = useAudioStore((s) => s.currentSong);
   const catalog = useAudioStore((s) => s.catalog);
@@ -25,6 +42,7 @@ export const MainContent: React.FC = () => {
   const togglePlay = useAudioStore((s) => s.togglePlay);
   const toggleLike = useAudioStore((s) => s.toggleLike);
   const selectedMood = useAudioStore((s) => s.selectedMood);
+  const setMood = useAudioStore(s => s.setMoodFilter);
   const searchQuery = useAudioStore((s) => s.searchQuery);
   const resetFilters = useAudioStore((s) => s.resetFilters);
   const toggleAiDrawer = useAudioStore((s) => s.toggleAiDrawer);
@@ -39,7 +57,7 @@ export const MainContent: React.FC = () => {
   // Filter songs based on mood and accent-insensitive Vietnamese search query
   const rawQueryLower = searchQuery.toLowerCase();
   const normalizedQuery = normalizeViSearch(searchQuery);
-  const filteredSongs = queue.filter((s) => {
+  const filteredSongs = React.useMemo(() => queue.filter((s) => {
     const matchesMood =
       selectedMood === 'all'
         ? true
@@ -55,7 +73,7 @@ export const MainContent: React.FC = () => {
       normalizeViSearch(s.artist).includes(normalizedQuery) ||
       normalizeViSearch(s.moodLabel).includes(normalizedQuery);
     return matchesMood && matchesSearch;
-  });
+  }), [queue, selectedMood, normalizedQuery, rawQueryLower]);
 
   const trimmedQuery = searchQuery.trim();
   const isLiveSearchActive =
@@ -91,46 +109,28 @@ export const MainContent: React.FC = () => {
   };
 
   return (
-    <main id="main-content" tabIndex={-1} aria-label="Thư viện âm nhạc" className="flex-1 overflow-y-auto min-h-0 spotify-scroll p-4 sm:p-6 lg:p-8 flex flex-col gap-8 pb-8 transition-colors">
+    <main id="main-content" tabIndex={-1} aria-label="Thư viện âm nhạc" className="flex-1 overflow-y-auto min-h-0 spotify-scroll catalog-feed flex flex-col">
       <h1 className="sr-only">{activePlaylistId ? playlists.find(p => p.id === activePlaylistId)?.title : view === 'library' ? 'Thư viện' : view === 'charts' ? 'Bảng xếp hạng' : 'Khám phá âm nhạc'}</h1>
       {/* Hero Banner Section */}
-      {view === 'discover' && !activePlaylistId && <section className="rounded-2xl p-6 sm:p-8 border border-border-hairline bg-surface-card shrink-0">
-
-        <div className="relative z-10 max-w-2xl flex flex-col gap-3 sm:gap-4">
-          <h2 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
-            Âm nhạc chạm tới{' '}
-            <span className="text-emerald-700 dark:text-emerald-400">
-              tâm trạng của bạn
-            </span>
-          </h2>
-
-          <p className="text-slate-600 dark:text-slate-300 text-base leading-relaxed">
-            Bạn đang cảm thấy thế nào hôm nay? Đang chịu áp lực hay cần nạp năng lượng?
-            Chọn một tâm trạng hoặc trò chuyện cùng trợ lý cảm xúc để nhận danh sách nhạc phù hợp.
-          </p>
-
-          <div className="flex flex-wrap items-center gap-3 pt-2">
-            <button
-              type="button"
-              disabled={!queue.length}
-              onClick={() => queue[0] && handlePlaySong(queue[0])}
-              className="flex min-h-11 items-center gap-2 px-5 py-3 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm rounded-lg transition-colors"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Phát Nhạc Ngay</span>
+      {view === 'discover' && !activePlaylistId && <section className="catalog-hero">
+        <div className="catalog-hero-copy">
+          {listener && <p>Xin chào, {listener}</p>}
+          <h2>Âm nhạc chạm tới <em>tâm trạng của bạn</em></h2>
+          <p>Chọn tâm trạng hoặc trò chuyện cùng trợ lý AI để tìm nhạc cho hôm nay.</p>
+          <div className="catalog-hero-actions">
+            <button type="button" disabled={!queue.length} onClick={() => queue[0] && handlePlaySong(queue[0])}>
+              {isPlaying && currentSong?.id === queue[0]?.id ? <Pause size={16} /> : <Play size={16} />}
+              {isPlaying && currentSong?.id === queue[0]?.id ? 'Tạm dừng' : 'Phát nhạc'}
             </button>
-
-            <button
-              type="button"
-              onClick={toggleAiDrawer}
-              className="flex min-h-11 items-center gap-2 px-5 py-3 text-slate-800 dark:text-white font-medium text-sm rounded-lg border border-border-hairline hover:bg-surface-card-hover transition-colors"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>Trò chuyện</span>
-            </button>
+            <button type="button" onClick={toggleAiDrawer}><MessageCircle size={16} />Trò chuyện</button>
           </div>
         </div>
+        <div className="hero-vinyl" aria-hidden="true"><div><CoverImage src={currentSong?.coverUrl} sizes="80px" /></div></div>
       </section>}
+      {view === 'discover' && !activePlaylistId && <div className="catalog-moods" role="group" aria-label="Lọc tâm trạng">
+        {moodChoices.map(([id, label]) => <button type="button" key={id} aria-pressed={selectedMood === id}
+          onClick={() => setMood(id)}>{label}</button>)}
+      </div>}
 
       {/* Featured Tracks Section */}
       <section className="flex flex-col gap-4">
@@ -188,113 +188,36 @@ export const MainContent: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-            {displayedSongs.map((song, idx) => {
-              const isCurrentPlaying = currentSong?.id === song.id && isPlaying;
-              const isCurrent = currentSong?.id === song.id;
-
-              return (
-                <article
-                  key={song.id}
-                  className={`group relative flex flex-col gap-3 rounded-2xl border p-3 sm:p-4 transition-colors ${
-                    isCurrent
-                      ? 'border-emerald-500/60 bg-surface-card-active ring-1 ring-emerald-500/40'
-                      : 'border-border-hairline bg-surface-card hover:border-border-accent hover:bg-surface-card-hover'
-                  }`}
-                >
-                  {/* Album Cover Art */}
-                  <button
-                    type="button"
-                    aria-label={isCurrentPlaying ? `Tạm dừng ${song.title}` : `Phát ${song.title}`}
-                    onClick={() => handlePlaySong(song)}
-                    className="relative aspect-square w-full rounded-xl overflow-hidden bg-surface-raised text-left"
-                  >
-                    <CoverImage
-                      src={song.coverUrl}
-                      alt=""
-                      sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"
-                      iconSize={32}
-                    />
-
-                    {/* Play Button Overlay */}
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 flex items-end justify-end p-2 opacity-100 transition-opacity sm:items-center sm:justify-center sm:bg-black/35 sm:p-0 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-                    >
-                      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-500 text-slate-950 shadow-lg transition-transform sm:h-12 sm:w-12 sm:scale-90 sm:group-hover:scale-100 sm:group-focus-within:scale-100">
-                        {isCurrentPlaying ? (
-                          <Pause className="w-5 h-5 fill-slate-950" />
-                        ) : (
-                          <Play className="w-5 h-5 fill-slate-950 translate-x-0.5" />
-                        )}
-                      </span>
-                    </span>
-
-                    {/* Chart Rank or Playing Vinyl Badge */}
-                    {isCurrentPlaying ? (
-                      <span className="absolute top-2 left-2 px-2.5 py-1 rounded-full bg-emerald-500 text-slate-950 text-xs font-semibold flex items-center gap-1 shadow">
-                        <Disc className="w-3 h-3 animate-spin-slow" />
-                        <span>Đang phát</span>
-                      </span>
-                    ) : view === 'charts' && !activePlaylistId && !trimmedQuery ? (
-                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-slate-950/80 text-white text-xs font-semibold tabular-nums border border-white/15">
-                        #{idx + 1}
-                      </span>
-                    ) : null}
-                  </button>
-
-                  {/* Song Info */}
-                  <div className="flex flex-col gap-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="min-w-0 flex-1 flex">
-                        <button
-                          type="button"
-                          onClick={() => handlePlaySong(song)}
-                          className="w-full text-left font-bold text-slate-900 dark:text-white text-sm truncate hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
-                        >
-                          {song.title}
-                        </button>
-                      </h3>
-                      <button
-                        type="button"
-                        aria-label={song.liked ? `Bỏ thích ${song.title}` : `Thích ${song.title}`}
-                        aria-pressed={Boolean(song.liked)}
-                        onClick={() => toggleLike(song.id)}
-                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-600 dark:text-slate-400 hover:text-rose-600 transition-colors"
-                      >
-                        <Heart
-                          className={`w-4 h-4 ${
-                            song.liked ? 'text-rose-500 fill-rose-500' : ''
-                          }`}
-                        />
-                      </button>
-                    </div>
-                    <p className="text-xs text-slate-600 dark:text-slate-400 truncate">{song.artist}</p>
-                  </div>
-
-                  {/* Mood Tag & BPM Meta */}
-                  <div className="flex flex-wrap gap-1 items-center justify-between text-xs pt-2 border-t border-border-hairline">
-                    <span className="px-2 py-0.5 rounded-full bg-surface-raised text-slate-700 dark:text-slate-300 font-medium truncate max-w-[120px]">
-                      {song.moodLabel}
-                    </span>
-                    <span className="text-slate-600 dark:text-slate-400 text-xs">
-                      <span className="font-mono tabular-nums">{song.bpm}</span> BPM
-                    </span>
-                  </div>
-                </article>
-              );
-            })}
+          <div className="catalog-grid">
+            {displayedSongs.map((song, index) => <SongCard key={song.id} song={song} current={currentSong?.id === song.id}
+              playing={currentSong?.id === song.id && isPlaying} onPlay={handlePlaySong} onLike={toggleLike}
+              rank={view === 'charts' && !activePlaylistId && !trimmedQuery ? index + 1 : undefined} />)}
           </div>
         )}
       </section>
 
+      {view === 'discover' && !activePlaylistId && !trimmedQuery && selectedMood === 'all' && [
+        { title: 'Vừa nghe trong phiên này', tracks: recent },
+        { title: 'Đang thịnh hành', tracks: trends?.slice(0, 6) ?? [] },
+      ].filter(section => section.tracks.length > 0).map(section => (
+        <section key={section.title} className="grid gap-3">
+          <h2 className="text-xl font-bold">{section.title}</h2>
+          <div className="catalog-list-grid">
+            {section.tracks.map(track => <button type="button" key={track.id} className="glass-card flex min-w-0 items-center gap-3 border border-border-hairline bg-surface-card p-2 text-left" onClick={() => handlePlaySong(track)}>
+              <span className="relative size-12 shrink-0 overflow-hidden rounded-xl"><CoverImage src={track.coverUrl} sizes="48px" /></span>
+              <span className="min-w-0 flex-1"><strong title={track.title} className="block truncate">{track.title}</strong><span title={track.artist} className="block truncate text-sm">{track.artist}</span></span>
+              {currentSong?.id === track.id && isPlaying ? <Pause size={17} /> : <Play size={17} />}
+            </button>)}
+          </div>
+        </section>
+      ))}
       {/* Featured Playlists */}
-      <section className="flex flex-col gap-4 pb-8">
+      <section className="flex flex-col gap-4" hidden={!playlists.length}>
         <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-          Danh Sách Phát Được Đề Xuất
+          Danh sách phát
         </h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="catalog-list-grid">
           {playlists.map((pl) => {
             const firstSongCover = catalog.find((s) => s.id === pl.songIds[0])?.coverUrl;
             const resolvedPlaylistCover =
@@ -308,7 +231,7 @@ export const MainContent: React.FC = () => {
               key={pl.id}
               onClick={() => selectPlaylist(pl.id)}
               aria-pressed={activePlaylistId === pl.id}
-              className="rounded-2xl border border-border-hairline bg-surface-card hover:border-border-accent hover:bg-surface-card-hover transition-colors p-4 flex items-center gap-4 group text-left"
+              className="glass-card rounded-2xl border border-border-hairline bg-surface-card hover:border-border-accent hover:bg-surface-card-hover transition-colors p-4 flex items-center gap-4 group text-left"
             >
               <div className="w-16 h-16 rounded-xl relative shrink-0 overflow-hidden bg-surface-raised">
                 <CoverImage
@@ -320,7 +243,7 @@ export const MainContent: React.FC = () => {
               </div>
 
               <div className="flex flex-col gap-1 overflow-hidden">
-                <span className="font-bold text-slate-900 dark:text-white text-sm truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
+                <span title={pl.title} className="font-semibold text-slate-900 dark:text-white text-sm line-clamp-2 group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
                   {pl.title}
                 </span>
                 <span className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">

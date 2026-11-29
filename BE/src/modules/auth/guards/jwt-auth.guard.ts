@@ -54,7 +54,8 @@ export class JwtAuthGuard implements CanActivate {
     try {
       const claims = this.jwtService.verify(token);
       const latestUser = await this.database.findUserById(claims.sub);
-      if (!latestUser) {
+      if (!latestUser || latestUser.status === 'SUSPENDED' ||
+          (claims.sv ?? 0) !== (latestUser.sessionVersion ?? 0)) {
         if (isPublic) {
           return true;
         }

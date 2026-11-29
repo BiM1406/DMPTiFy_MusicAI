@@ -63,13 +63,9 @@ export class BillingService {
     userId: string = DEMO_USER_ID,
     clientIp = '127.0.0.1',
   ): Promise<CreateVnpayUrlResult> {
-    const rawAmount = dto?.amountVnd ?? DEFAULT_VIP_PRICE_VND;
-    if (typeof rawAmount !== 'number' || !Number.isFinite(rawAmount) || rawAmount <= 0) {
-      throw new BadRequestException('amountVnd must be a positive number');
-    }
-    const amountVnd = Math.round(rawAmount);
-    if (amountVnd <= 0) {
-      throw new BadRequestException('amountVnd must be greater than 0');
+    const amountVnd = DEFAULT_VIP_PRICE_VND;
+    if (dto?.amountVnd !== undefined && dto.amountVnd !== amountVnd) {
+      throw new BadRequestException('Amount does not match the VIP plan price');
     }
 
     const txnRef = `DMP${Date.now()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;

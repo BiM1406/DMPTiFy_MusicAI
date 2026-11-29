@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -228,6 +229,8 @@ function deduplicateOrdered(values: string[]): string[] {
 }
 
 function mapPrismaUser(row: {
+  status?: 'ACTIVE' | 'SUSPENDED';
+  sessionVersion?: number;
   id: string;
   email: string;
   passwordHash: string | null;
@@ -241,6 +244,8 @@ function mapPrismaUser(row: {
 }): UserRecord {
   return {
     id: row.id,
+    status: row.status,
+    sessionVersion: row.sessionVersion,
     email: row.email,
     passwordHash: row.passwordHash,
     fullName: row.fullName,
@@ -285,6 +290,21 @@ function mapPrismaPayment(row: {
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
+  async findPendingRegistration(email: string) {
+    await this.ensureInitialized();
+    return this.prisma?.authOtpChallenge.findUnique({
+      where: { email_purpose: { email, purpose: 'REGISTER' } },
+      select: { passwordHash: true, expiresAt: true, consumedAt: true },
+    });
+  }
+
+  async authDatabase(): Promise<PrismaClient> {
+    await this.ensureInitialized();
+    if (!this.prisma) {
+      throw new ServiceUnavailableException('Cần kết nối MySQL để sử dụng xác thực email.');
+    }
+    return this.prisma;
+  }
   private readonly logger = new Logger(DatabaseService.name);
   private mode: DatabaseDriverMode = 'in-memory-fallback';
   private prisma: PrismaClient | null = null;
@@ -635,9 +655,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     await this.ensureInitialized();
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const updated = await this.prisma.user.update({
-        where: { id: userId },
+        where: { id: userId, AND: [{ googleId: null }, { status: 'ACTIVE' }] },
         data: {
           googleId,
+          emailVerifiedAt: new Date(),
           ...(avatarUrl !== undefined ? { avatarUrl } : {}),
         },
       });
@@ -645,7 +666,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
 
     const user = this.mem.users.get(userId);
-    if (!user) {
+    if (!user || user.googleId || user.status === 'SUSPENDED') {
       throw new Error(`User not found: ${userId}`);
     }
     user.googleId = googleId;
@@ -756,6 +777,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
 
     return dtos;
+  }
+
+  async findExistingSongIds(ids: string[]): Promise<Set<string>> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const songs = await this.prisma.song.findMany({
+        where: { id: { in: ids } },
+        select: { id: true },
+      });
+      return new Set(songs.map(song => song.id));
+    }
+    return new Set(ids.filter(id => this.mem.songs.has(id)));
   }
 
   async findSongById(
@@ -1207,13 +1240,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async updatePlaylistSongs(
     playlistId: string,
     songIds: string[],
+    ownerId: string,
   ): Promise<PlaylistDto | null> {
     await this.ensureInitialized();
     const uniqueInputIds = deduplicateOrdered(songIds);
 
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const existingPlaylist = await this.prisma.playlist.findUnique({
-        where: { id: playlistId },
+        where: { id: playlistId, userId: ownerId },
         select: { id: true },
       });
       if (!existingPlaylist) {
@@ -1249,7 +1283,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
 
     const playlist = this.mem.playlists.get(playlistId);
-    if (!playlist) {
+    if (!playlist || playlist.userId !== ownerId) {
       return null;
     }
     playlist.songIds = uniqueInputIds.filter((sid) => this.mem.songs.has(sid));

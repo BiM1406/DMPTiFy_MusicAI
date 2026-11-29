@@ -37,7 +37,7 @@ export function buildOpenApiDocument(): OpenApiSpec {
           type: 'http',
           scheme: 'bearer',
           bearerFormat: 'JWT',
-          description: 'Bearer JWT trả về từ /api/v1/auth/login, /register hoặc /google',
+          description: 'Bearer JWT trả về từ /api/v1/auth/login hoặc /google',
         },
       },
       schemas: {
@@ -204,18 +204,21 @@ export function buildOpenApiDocument(): OpenApiSpec {
       '/api/v1/auth/register': {
         post: {
           tags: ['Auth & Users'],
-          summary: 'Đăng ký tài khoản mới',
-          requestBody: {
-            required: true,
-            example: {
-              fullName: 'Nguyễn Văn A',
-              email: 'nguyenvana@dtu.edu.vn',
-              password: 'password123',
-            },
-          },
-          responses: { '201': { description: 'Trả accessToken JWT và hồ sơ người dùng' } },
+          summary: 'Yêu cầu mã xác thực đăng ký',
+          requestBody: { required: true, example: { fullName: 'Listener', email: 'listener@example.test', password: 'Sample password', acceptTerms: true } },
+          responses: { '201': { description: 'Challenge xác thực email' } },
         },
       },
+      ...Object.fromEntries([
+        ['verify-email', 'Xác thực email', { challengeId: 'challenge-id', otp: '012345' }],
+        ['resend-otp', 'Gửi lại mã đăng ký', { challengeId: 'challenge-id' }],
+        ['forgot-password', 'Yêu cầu khôi phục mật khẩu', { email: 'listener@example.test' }],
+        ['resend-reset-otp', 'Gửi lại mã khôi phục', { challengeId: 'challenge-id' }],
+        ['reset-password', 'Đặt lại mật khẩu', { challengeId: 'challenge-id', otp: '012345', newPassword: 'New sample password' }],
+      ].map(([path, summary, example]) => [
+        '/api/v1/auth/' + path,
+        { post: { tags: ['Auth & Users'], summary, requestBody: { required: true, example }, responses: { '201': { description: 'Yêu cầu đã xử lý' } } } },
+      ])),
       '/api/v1/auth/login': {
         post: {
           tags: ['Auth & Users'],

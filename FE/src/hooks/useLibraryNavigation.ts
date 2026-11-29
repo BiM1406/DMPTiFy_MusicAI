@@ -36,6 +36,7 @@ export function useLibraryNavigation() {
     };
     apply();
     const unsubscribe = store.subscribe((s, prev) => {
+      if (location.pathname !== '/') return;
       if (s.playlists !== prev.playlists) {
         try { sessionStorage.setItem(key, JSON.stringify(s.playlists.filter(p => p.id.startsWith('local-')))); } catch { /* Optional persistence. */ }
       }
@@ -51,6 +52,7 @@ export function useLibraryNavigation() {
       } else history.replaceState(history.state, '', url);
     });
     const onBack = () => {
+      if (location.pathname !== '/') return;
       apply();
       requestAnimationFrame(() => { const main = document.getElementById('main-content'); if (main) { main.scrollTop = history.state?.dmptifyScroll ?? 0; main.focus({ preventScroll: true }); } });
     };

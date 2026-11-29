@@ -19,10 +19,6 @@
   --spacing-player: var(--player-height);
 }
 
-html,
-body {
-  overflow-x: clip;
-}
 
 html.dark {
   color-scheme: dark;
@@ -30,24 +26,6 @@ html.dark {
 
 html.liquid-glass {
   color-scheme: dark;
-}
-
-html.liquid-glass body {
-  background-color: var(--bg-glass-base);
-  background-image: radial-gradient(at 0% 0%, var(--bg-glass-mesh-1) 0px, transparent 50%),
-                    radial-gradient(at 100% 100%, var(--bg-glass-mesh-2) 0px, transparent 50%);
-  background-attachment: fixed;
-}
-
-html.liquid-glass [data-player],
-html.liquid-glass aside,
-html.liquid-glass header,
-html.liquid-glass section,
-html.liquid-glass article,
-html.liquid-glass [data-card-surface] {
-  backdrop-filter: var(--glass-blur, blur(20px) saturate(190%));
-  -webkit-backdrop-filter: var(--glass-blur, blur(20px) saturate(190%));
-  box-shadow: var(--glass-shadow);
 }
 
 html.light {
@@ -58,18 +36,14 @@ body {
   font-family: var(--font-sans);
 }
 
-#music-app {
-  padding-bottom: var(--player-height);
-}
+
 
 [data-player] {
   height: var(--player-height);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+
 }
 
-[data-overlay-panel] {
-  bottom: var(--player-height);
-}
+
 
 .player-range {
   -webkit-appearance: none;
@@ -259,14 +233,77 @@ summary:focus-visible,
   animation-name: slideInFromRight;
 }
 
-/* Permanently hide Next.js dev indicator / badge */
-nextjs-portal,
-[data-nextjs-toast],
-[data-nextjs-dialog],
-[data-nextjs-portal] {
-  display: none !important;
-  visibility: hidden !important;
-  pointer-events: none !important;
-  opacity: 0 !important;
+/* Standard and floating materials share a solid fallback. Cards use a highlight without blur. */
+[data-glass] {
+  --material-blur: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-panel);
+  background: var(--glass-reflection), var(--glass-solid);
+  box-shadow: inset 0 1px var(--glass-highlight), var(--glass-shadow);
 }
+[data-glass="toolbar"] { border-radius: var(--radius-card); }
+[data-glass="dropdown"] { border-radius: var(--radius-md); }
+:is([data-glass="drawer"], [data-glass="player"], [data-glass="auth"], [data-glass="jam"], [data-glass="now-playing"], [data-glass="mini"]) {
+  --material-blur: var(--glass-blur-floating);
+}
+@supports (backdrop-filter: blur(1px)) {
+  [data-glass] {
+    background-color: var(--glass-bg);
+    backdrop-filter: blur(var(--material-blur)) saturate(var(--glass-saturation));
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-glass] { backdrop-filter: none; background-color: var(--glass-solid); }
+}
+.glass-card {
+  border-radius: var(--radius-card);
+  box-shadow: inset 0 1px var(--glass-highlight);
+  transition: transform var(--motion-hover), background-color var(--motion-hover);
+}
+.glass-card:focus-within { outline: 1px solid var(--focus-ring); }
+@media (hover: hover) {
+  .glass-card:hover { transform: translateY(-2px); }
+}
+.track-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%, max(135px, 12vw)),1fr)); }
+#main-content { width: 100%; max-width: 1800px; margin-inline: auto; }
+.discovery-hero {
+  position: relative; isolation: isolate; overflow: hidden; border-radius: var(--radius-panel);
+  background: radial-gradient(ellipse at 90% 65%, color-mix(in srgb,var(--album-tint) 50%, transparent), transparent 60%), var(--glass-bg);
+  box-shadow: inset 0 1px var(--glass-highlight);
+}
+.hero-copy { width: 68%; }
+.hero-copy h2 { font-size: clamp(1.7rem, 3vw, 3.6rem); line-height: 1.04; letter-spacing: -.045em; }
+.hero-copy button { border-radius: 999px; }
+.record-art {
+  position: absolute; top: 50%; right: -3%; width: 34%; aspect-ratio: 1; transform: translateY(-50%) rotate(-15deg);
+  border-radius: 50%; display: grid; place-items: center;
+  background: repeating-radial-gradient(circle, transparent 0 3px, #fff1 4px, transparent 5px),
+    conic-gradient(from 40deg, #152529, #728587 14%, #172226 28%, #0d171b 47%, #586c70 65%, #101e22 84%, #152529);
+  box-shadow: -12px 18px 30px #04121533;
+}
+.record-label { position: relative; width: 38%; aspect-ratio: 1; overflow: hidden; border-radius: 50%; background: var(--album-tint); }
+.record-label::after { content: ""; position: absolute; inset: 46%; border-radius: 50%; background: #172126; }
+@media (max-width: 639px) {
+  .hero-copy { width: 100%; }
+  .hero-copy h2 { max-width: 76%; }
+  .record-art { width: 100px; top: 0; right: -24px; transform: none; opacity: .48; }
+  [data-glass="toolbar"] { padding-inline: 8px; }
 
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-glass], [data-glass="player"]::before { backdrop-filter: none !important; background-color: var(--glass-solid) !important; }
+}
+[data-glass="now-playing"] { margin: auto; width: min(28rem, 96vw); max-height: 96dvh; color: var(--text-primary); }
+[data-glass="now-playing"]::backdrop { background: rgb(11 22 25 / .68); }
+.player-tools > [data-glass="dropdown"] { width: min(18rem, 86vw); }
+.player-tools > [data-glass="dropdown"] > .hidden { display: flex; }
+.player-tools [data-glass="dropdown"] [data-glass="dropdown"] { right: auto; left: 0; }
+[data-glass="navigation"] [aria-current="page"] { background: var(--glass-bg-active); box-shadow: inset 3px 0 var(--accent-color); }
+[data-glass="toolbar"] button:hover, .player-tools summary:hover { background: var(--glass-bg-hover); }
+[data-glass="player"] [title] { min-width: 0; }
+[data-glass="jam"] [class*="rounded-full"]:has(> span) { animation: fadeIn var(--motion-hover) ease-out; }
+
+@media (max-width: 639px) {
+  [data-glass="now-playing"] { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
+  [data-glass="player"] [title].hidden { display: block; }
+}

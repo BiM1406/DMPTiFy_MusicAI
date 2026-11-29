@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useJamStore } from '../../store/useJamStore';
 import { Users, Copy, Check, LogOut, Radio, X, Heart, Flame, ThumbsUp, Sparkles, Music } from 'lucide-react';
+import { PanelDialog } from '../common/PanelDialog';
 import { CoverImage } from '../common/CoverImage';
 
 export const JamRoomModal: React.FC = () => {
@@ -18,13 +19,18 @@ export const JamRoomModal: React.FC = () => {
   const broadcastReaction = useJamStore((s) => s.broadcastReaction);
   const initialCode = useJamStore((s) => s.initialCode);
   const isConnecting = useJamStore((s) => s.isConnecting);
+  const streamStatus = useJamStore(s => s.streamStatus);
   const error = useJamStore((s) => s.error);
 
   const [tab, setTab] = useState<'create' | 'join'>('create');
   const [inputCode, setInputCode] = useState(initialCode || '');
   const [prevInitialCode, setPrevInitialCode] = useState(initialCode);
-  const [copiedCode, setCopiedCode] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'code' | 'link' | 'error' | null>(null);
+  React.useEffect(() => {
+    if (!copyStatus) return;
+    const timer = window.setTimeout(() => setCopyStatus(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
 
   if (initialCode !== prevInitialCode) {
     setPrevInitialCode(initialCode);
@@ -36,19 +42,16 @@ export const JamRoomModal: React.FC = () => {
 
   if (!isModalOpen) return null;
 
-  const handleCopyCode = () => {
+  const copyInvite = async (kind: 'code' | 'link') => {
     if (!room) return;
-    navigator.clipboard.writeText(room.code);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
-  };
-
-  const handleCopyLink = () => {
-    if (!room) return;
-    const link = `${window.location.origin}/?jam=${room.code}`;
-    navigator.clipboard.writeText(link);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+    try {
+      const link = new URL('/', window.location.origin);
+      link.searchParams.set('jam', room.code);
+      await navigator.clipboard.writeText(kind === 'code' ? room.code : link.href);
+      setCopyStatus(kind);
+    } catch {
+      setCopyStatus('error');
+    }
   };
 
   const handleJoin = async (e: React.FormEvent) => {
@@ -70,15 +73,8 @@ export const JamRoomModal: React.FC = () => {
   ];
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="jam-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
-    >
-      <div className="relative w-full max-w-md rounded-2xl border border-border-hairline bg-surface-overlay p-6 shadow-2xl text-slate-800 dark:text-slate-100 flex flex-col gap-5">
-        {/* Header */}
-        <div className="flex items-center justify-between pb-2 border-b border-border-hairline">
+    <PanelDialog material="jam" labelledBy="jam-modal-title" onDismiss={closeModal}>
+        <header>
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-500">
               <Radio size={20} className={room?.isPlaying ? 'animate-pulse' : ''} />
@@ -96,12 +92,12 @@ export const JamRoomModal: React.FC = () => {
             type="button"
             onClick={closeModal}
             aria-label="Đóng cửa sổ"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
           >
             <X size={18} />
           </button>
-        </div>
-
+        </header>
+        <div className="panel-dialog-body flex flex-col gap-4">
         {error && (
           <div role="alert" className="p-3 text-xs text-rose-600 bg-rose-50 dark:bg-rose-950/40 dark:text-rose-400 rounded-lg border border-rose-200 dark:border-rose-900">
             {error}
@@ -115,6 +111,7 @@ export const JamRoomModal: React.FC = () => {
             <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-white/5 text-sm font-medium">
               <button
                 type="button"
+                aria-pressed={tab === 'create'}
                 onClick={() => setTab('create')}
                 className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
                   tab === 'create'
@@ -126,6 +123,7 @@ export const JamRoomModal: React.FC = () => {
               </button>
               <button
                 type="button"
+                aria-pressed={tab === 'join'}
                 onClick={() => setTab('join')}
                 className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
                   tab === 'join'
@@ -144,12 +142,13 @@ export const JamRoomModal: React.FC = () => {
               </label>
               <input
                 id="jam-user-name"
+                data-panel-initial-focus
                 type="text"
                 value={myName}
                 onChange={(e) => setMyName(e.target.value)}
                 placeholder="Nhập tên của bạn"
                 maxLength={30}
-                className="min-h-11 px-3 py-2 text-sm rounded-lg border border-border-hairline bg-surface-card focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="panel-input min-h-11 px-3 py-2 text-base rounded-lg border border-border-hairline bg-surface-card "
               />
             </div>
 
@@ -162,7 +161,7 @@ export const JamRoomModal: React.FC = () => {
                   type="button"
                   onClick={handleCreate}
                   disabled={isConnecting}
-                  className="min-h-11 flex items-center justify-center gap-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors shadow-md disabled:opacity-50"
+                  className="min-h-11 flex items-center justify-center gap-2 panel-primary rounded-xl font-semibold text-sm transition-colors disabled:opacity-50"
                 >
                   <Sparkles size={16} />
                   <span>{isConnecting ? 'Đang tạo phòng...' : 'Bắt đầu nghe chung'}</span>
@@ -181,13 +180,13 @@ export const JamRoomModal: React.FC = () => {
                     onChange={(e) => setInputCode(e.target.value.toUpperCase())}
                     placeholder="VD: DMPT-ABCD"
                     maxLength={10}
-                    className="min-h-11 px-3 py-2 text-sm font-mono rounded-lg border border-border-hairline bg-surface-card focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="panel-input min-h-11 px-3 py-2 text-base font-mono rounded-lg border border-border-hairline bg-surface-card "
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={isConnecting || !inputCode.trim()}
-                  className="min-h-11 flex items-center justify-center gap-2 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-sm hover:bg-emerald-400 transition-colors shadow-md disabled:opacity-50"
+                  className="min-h-11 flex items-center justify-center gap-2 panel-primary rounded-xl font-semibold text-sm transition-colors disabled:opacity-50"
                 >
                   <Users size={16} />
                   <span>{isConnecting ? 'Đang kết nối...' : 'Tham gia phòng'}</span>
@@ -199,7 +198,7 @@ export const JamRoomModal: React.FC = () => {
           /* Active Room View */
           <div className="flex flex-col gap-4">
             {/* Room Code Card */}
-            <div className="flex items-center justify-between p-3.5 rounded-xl border border-border-hairline bg-surface-card">
+            <div className="room-code-card flex items-center justify-between p-3.5 rounded-xl border border-border-hairline bg-surface-card">
               <div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Mã phòng</p>
                 <p className="text-xl font-bold font-mono tracking-widest text-emerald-600 dark:text-emerald-400">{room.code}</p>
@@ -207,26 +206,30 @@ export const JamRoomModal: React.FC = () => {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleCopyCode}
+                  onClick={() => void copyInvite('code')}
                   aria-label="Sao chép mã phòng"
-                  className="flex h-9 px-3 items-center gap-1.5 rounded-lg border border-border-hairline text-xs font-medium hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
+                  className="flex min-h-11 px-3 items-center gap-1.5 rounded-lg border border-border-hairline text-xs font-medium hover:bg-slate-100 dark:hover:bg-white/5 transition-colors"
                 >
-                  {copiedCode ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-                  <span>{copiedCode ? 'Đã sao chép' : 'Sao chép mã'}</span>
+                  {copyStatus === 'code' ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                  <span>{copyStatus === 'code' ? 'Đã sao chép' : 'Sao chép mã'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={handleCopyLink}
+                  onClick={() => void copyInvite('link')}
                   aria-label="Sao chép link mời"
-                  className="flex h-9 px-3 items-center gap-1.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium hover:bg-emerald-500/20 transition-colors"
+                  className="flex min-h-11 px-3 items-center gap-1.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium hover:bg-emerald-500/20 transition-colors"
                 >
-                  {copiedLink ? <Check size={14} /> : <Radio size={14} />}
-                  <span>{copiedLink ? 'Đã sao chép' : 'Copy link'}</span>
+                  {copyStatus === 'link' ? <Check size={14} /> : <Radio size={14} />}
+                  <span>{copyStatus === 'link' ? 'Đã sao chép' : 'Sao chép liên kết'}</span>
                 </button>
               </div>
             </div>
 
+            {copyStatus && <p role="status" className="text-sm">{copyStatus === 'error'
+              ? 'Trình duyệt chưa cho phép sao chép. Bạn có thể chọn mã phòng để sao chép thủ công.'
+              : copyStatus === 'code' ? 'Đã sao chép mã phòng.' : 'Đã sao chép liên kết mời.'}</p>}
             {/* Now Playing in Room */}
+            <p role="status" className="text-xs font-medium">{streamStatus === 'online' ? 'Đã kết nối với phòng' : streamStatus === 'connecting' ? 'Đang kết nối…' : 'Đang kết nối lại…'}</p>
             {room.currentSong && (
               <div className="flex items-center gap-3 p-3 rounded-xl border border-border-hairline bg-surface-card">
                 <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-border-hairline bg-slate-800">
@@ -238,7 +241,7 @@ export const JamRoomModal: React.FC = () => {
                   />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-semibold truncate">{room.currentSong.title}</p>
+                  <p title={room.currentSong.title} className="text-sm font-semibold line-clamp-2">{room.currentSong.title}</p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{room.currentSong.artist}</p>
                 </div>
                 <span className="text-[10px] font-medium px-2 py-1 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
@@ -247,6 +250,12 @@ export const JamRoomModal: React.FC = () => {
               </div>
             )}
 
+            {room.queue.length === 0 ? <p className="text-sm">Hàng đợi chung đang trống.</p> : <details className="rounded-xl border border-border-hairline px-3">
+              <summary className="py-3 text-sm font-semibold">Hàng đợi ({room.queue.length})</summary>
+              <ol className="max-h-36 list-decimal space-y-1 overflow-y-auto pl-5 pb-3 text-sm">
+                {room.queue.map((song, index) => <li key={song.id + '-' + index}>{song.title} · {song.artist}</li>)}
+              </ol>
+            </details>}
             {/* Members Section */}
             <div className="flex flex-col gap-2">
               <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -258,12 +267,12 @@ export const JamRoomModal: React.FC = () => {
                   return (
                     <div
                       key={m.id}
-                      className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-border-hairline bg-surface-card text-xs font-medium"
+                      className="flex max-w-full items-center gap-2 px-3 py-1.5 rounded-full border border-border-hairline bg-surface-card text-xs font-medium"
                     >
                       <div className="w-5 h-5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold flex items-center justify-center">
                         {m.name.charAt(0).toUpperCase()}
                       </div>
-                      <span>{m.name}</span>
+                      <span className="min-w-0 break-words">{m.name}</span>
                       {m.isHost && (
                         <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 font-semibold">
                           Host
@@ -308,7 +317,7 @@ export const JamRoomModal: React.FC = () => {
             </div>
           </div>
         )}
-      </div>
-    </div>
+        </div>
+    </PanelDialog>
   );
 };

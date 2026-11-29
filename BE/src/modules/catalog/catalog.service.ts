@@ -410,15 +410,15 @@ export class CatalogService {
         continue;
       }
 
-      const song = await this.database.findSongById(normalized);
-      if (!song) {
-        throw new BadRequestException(`Song ${normalized} does not exist`);
-      }
-
       seen.add(normalized);
       uniqueIds.push(normalized);
     }
 
+    if (uniqueIds.length > 0) {
+      const existing = await this.database.findExistingSongIds(uniqueIds);
+      const missing = uniqueIds.find(id => !existing.has(id));
+      if (missing) throw new BadRequestException('Song ' + missing + ' does not exist');
+    }
     return uniqueIds;
   }
 
@@ -454,18 +454,13 @@ export class CatalogService {
     });
   }
 
-  async updatePlaylistSongs(id: string, songIds: string[]): Promise<PlaylistDto> {
+  async updatePlaylistSongs(id: string, songIds: string[], ownerId: string): Promise<PlaylistDto> {
     if (!Array.isArray(songIds)) {
       throw new BadRequestException('songIds must be an array of song IDs');
     }
 
-    const existing = await this.database.findPlaylistById(id);
-    if (!existing) {
-      throw new NotFoundException(`Playlist ${id} not found`);
-    }
-
     const uniqueSongIds = await this.validateAndDeduplicateSongIds(songIds);
-    const updated = await this.database.updatePlaylistSongs(id, uniqueSongIds);
+    const updated = await this.database.updatePlaylistSongs(id, uniqueSongIds, ownerId);
     if (!updated) {
       throw new NotFoundException(`Playlist ${id} not found`);
     }

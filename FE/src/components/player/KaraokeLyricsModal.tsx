@@ -4,7 +4,6 @@ import React, { useEffect, useState, useRef } from 'react';
 import { X, Mic2, Disc } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
 import { LyricLine } from '../../types/music';
-import { usePanelFocus } from '../../hooks/usePanelFocus';
 import { preferredScrollBehavior } from '../../lib/motion';
 import { fetchSongLyrics } from '../../lib/api-client';
 
@@ -39,7 +38,7 @@ export const KaraokeLyricsModal: React.FC = () => {
   const seekTo = useAudioStore((s) => s.seekTo);
   const isPlaying = useAudioStore((s) => s.isPlaying);
   const panelRef = useRef<HTMLDivElement>(null);
-  usePanelFocus(panelRef, isLyricsOpen, true);
+  const lyricsScroll = useRef<HTMLDivElement>(null);
 
   const [lyricsState, setLyricsState] = useState<{
     key: string;
@@ -150,10 +149,8 @@ export const KaraokeLyricsModal: React.FC = () => {
 
   useEffect(() => {
     if (!isLyricsOpen) return;
-    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') toggleLyrics(); };
-    window.addEventListener('keydown', close);
-    return () => window.removeEventListener('keydown', close);
-  }, [isLyricsOpen, toggleLyrics]);
+    panelRef.current?.focus({ preventScroll: true });
+  }, [isLyricsOpen]);
 
   const adjustLyricOffset = (delta: number) => {
     if (!songId) return;
@@ -189,9 +186,12 @@ export const KaraokeLyricsModal: React.FC = () => {
   // Scroll active line into view smoothly ONLY when activeIndex changes or modal opens
   useEffect(() => {
     if (isSynced && activeLineRef.current && isLyricsOpen && activeIndex !== -1) {
-      activeLineRef.current.scrollIntoView({
+      const scroll = lyricsScroll.current;
+      if (!scroll) return;
+      const line = activeLineRef.current.getBoundingClientRect();
+      scroll.scrollTo({
+        top: scroll.scrollTop + line.top - scroll.getBoundingClientRect().top - (scroll.clientHeight - line.height) / 2,
         behavior: preferredScrollBehavior(),
-        block: 'center',
       });
     }
   }, [activeIndex, isLyricsOpen, isSynced]);
@@ -199,7 +199,7 @@ export const KaraokeLyricsModal: React.FC = () => {
   if (!isLyricsOpen || !currentSong) return null;
 
   return (
-    <div data-overlay-panel ref={panelRef} role="dialog" aria-label="Lời bài hát · có thể sử dụng thanh phát nhạc" tabIndex={-1} className="fixed left-0 right-0 md:left-64 top-0 bottom-player z-40 bg-surface-chrome flex flex-col justify-between p-4 sm:p-6 lg:p-12 animate-in fade-in transition-colors">
+    <div data-glass="lyrics" id="lyrics-panel" ref={panelRef} role="region" onKeyDown={event => { if (event.key === 'Escape') toggleLyrics(); }} aria-label="Lời bài hát · có thể sử dụng thanh phát nhạc" tabIndex={-1} className="lyrics-panel bg-surface-chrome flex flex-col justify-between p-4 sm:p-6 lg:p-6 animate-in fade-in transition-colors">
       {/* Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 sm:pb-6 border-b border-border-hairline">
         <div className="flex items-center gap-3 min-w-0">
@@ -294,7 +294,7 @@ export const KaraokeLyricsModal: React.FC = () => {
       </div>
 
       {/* Main Lyrics Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto py-8 flex flex-col items-center gap-6 spotify-scroll text-center select-none">
+      <div ref={lyricsScroll} className="lyrics-scroll min-h-0 flex-1 overflow-y-auto py-8 flex flex-col items-center gap-6 spotify-scroll text-center select-none">
         {!hasDisplayableLyrics ? (
           <div className="text-slate-600 dark:text-slate-400 text-sm my-auto flex flex-col items-center gap-3">
             <p>

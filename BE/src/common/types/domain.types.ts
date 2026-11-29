@@ -11,6 +11,8 @@ export interface LyricLineDto {
 }
 
 export interface UserRecord {
+  status?: 'ACTIVE' | 'SUSPENDED';
+  sessionVersion?: number;
   id: string;
   email: string;
   passwordHash: string | null;

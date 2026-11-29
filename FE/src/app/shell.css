@@ -1,0 +1,73 @@
+.app-shell {
+  display: grid;
+  grid-template: "workspace" minmax(0, 1fr) "player" auto / minmax(0, 1fr);
+  gap: var(--layout-gap);
+  padding: max(var(--layout-padding), env(safe-area-inset-top))
+    max(var(--layout-padding), env(safe-area-inset-right))
+    max(var(--layout-padding), env(safe-area-inset-bottom))
+    max(var(--layout-padding), env(safe-area-inset-left));
+  height: 100dvh;
+  min-width: 0;
+  isolation: isolate;
+  color: var(--text-primary);
+  background:
+    radial-gradient(ellipse at 78% -8%, color-mix(in srgb, var(--album-tint) var(--ambient-strength), transparent), transparent 61%),
+    linear-gradient(143deg, var(--background-secondary), var(--background-primary) 70%);
+}
+.skip-content:focus {
+  position: fixed; inset: var(--space-2) auto auto var(--space-2);
+  z-index: var(--z-toast); background: var(--glass-solid); padding: var(--space-3);
+}
+.app-workspace { grid-area: workspace; display: flex; flex-direction: column; gap: var(--layout-gap); min-height: 0; min-width: 0; }
+.app-header { flex: none; min-width: 0; z-index: var(--z-header); }
+.app-page, .lyrics-panel { flex: 1; min-height: 0; min-width: 0; }
+.app-page:not([hidden]) { display: flex; }
+.app-page > main { min-width: 0; min-height: 0; overscroll-behavior: contain; }
+.app-player { grid-area: player; min-width: 0; z-index: var(--z-player); }
+.app-sidebar { min-width: 0; min-height: 0; }
+.sidebar-library { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.lyrics-panel > :first-child, .lyrics-panel > :last-child { flex-shrink: 0; }
+.lyrics-scroll { overscroll-behavior: contain; overflow-wrap: anywhere; }
+.lyrics-scroll button { max-width: 100%; }
+.app-chat { min-width: 0; min-height: 0; }
+.app-chat [aria-live] { overscroll-behavior: contain; }
+.overlay-root { position: fixed; inset: 0; z-index: var(--z-modal); pointer-events: none; }
+.overlay-root > * { pointer-events: auto; }
+.sidebar-backdrop { z-index: var(--z-scrim); }
+@media (max-width: 767px) {
+  .app-sidebar {
+    position: fixed; inset-block: max(var(--layout-padding), env(safe-area-inset-top)) max(var(--layout-padding), env(safe-area-inset-bottom));
+    left: max(var(--layout-padding), env(safe-area-inset-left)); width: min(16rem, 88%); z-index: var(--z-drawer);
+  }
+}
+@media (min-width: 768px) {
+  .app-shell { grid-template: "sidebar workspace" minmax(0, 1fr) "player player" auto / var(--sidebar-width) minmax(0, 1fr); }
+  .app-sidebar { grid-area: sidebar; }
+}
+@media (min-width: 1280px) {
+  .app-shell:has(> .app-chat) {
+    grid-template: "sidebar workspace chat" minmax(0, 1fr) "player player player" auto /
+      var(--sidebar-width) minmax(0, 1fr) var(--right-panel-width);
+  }
+  .app-chat { grid-area: chat; }
+  .chat-backdrop { display: none; }
+}
+@media (max-width: 1279px) {
+  .app-chat { position: relative; grid-area: workspace; justify-self: end; width: min(var(--right-panel-width), 100%); z-index: var(--z-drawer); }
+  .chat-backdrop { grid-row: 1; grid-column: 1 / -1; z-index: var(--z-scrim); background: rgb(8 16 20 / .38); border-radius: var(--radius-panel); }
+}
+
+.queue-panel { display: flex; flex-direction: column; }
+.queue-panel header { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--glass-border); }
+.queue-panel h2 { font-weight: 650; }
+.queue-panel header button { display: grid; place-items: center; margin-left: auto; width: 44px; height: 44px; border-radius: var(--radius-pill); }
+.queue-scroll { padding: var(--space-4); min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.queue-scroll h3 { font-size: .81rem; font-weight: 600; color: var(--text-secondary); margin-block: var(--space-3) var(--space-2); }
+.queue-scroll h3:first-child { margin-top: 0; }
+.queue-scroll li button, .queue-current { display: flex; width: 100%; align-items: center; gap: var(--space-3); text-align: left; border-radius: var(--radius-md); padding: var(--space-2); }
+.queue-current { background: var(--glass-bg-active); }
+.queue-panel button:hover { background: var(--glass-bg-hover); }
+.queue-cover { flex: none; position: relative; width: 44px; aspect-ratio: 1; border-radius: var(--radius-sm); overflow: hidden; }
+.queue-label { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.queue-label strong { font-size: .9rem; font-weight: 600; }
+.queue-label small, .queue-scroll p { color: var(--text-secondary); }

@@ -1,0 +1,71 @@
+.panel-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  width: min(29rem, calc(100% - 2rem));
+  max-height: calc(100dvh - max(1rem, env(safe-area-inset-top)) - max(1rem, env(safe-area-inset-bottom)));
+  margin: auto;
+  padding: 0;
+  overflow: visible;
+  color: var(--text-primary);
+  border-radius: var(--radius-modal, 28px);
+  animation: panel-enter 200ms ease-out;
+}
+.panel-dialog::backdrop { background: var(--overlay-scrim, rgb(8 21 27 / .54)); }
+.panel-dialog > header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: 1.25rem 1.25rem 1rem;
+  border-bottom: 1px solid var(--glass-border);
+}
+.panel-dialog h2, .app-chat h2 {
+  color: var(--text-primary);
+  font-size: 1.125rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.panel-dialog-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  padding: 1rem 1.25rem 1.25rem;
+  border-radius: 0 0 inherit inherit;
+  overflow-wrap: anywhere;
+}
+.panel-dialog .panel-input, .app-chat .panel-input {
+  background: var(--surface-raised);
+  border-radius: var(--radius-md, 12px);
+  color: var(--text-primary);
+  border: 1px solid var(--glass-border);
+  min-width: 0;
+}
+.panel-dialog button[aria-pressed="true"] {
+  background: var(--glass-bg-active);
+  color: var(--accent-color);
+}
+.panel-primary, .chat-bubble-user {
+  background: var(--action-bg, #086956);
+  color: var(--action-fg, #fff);
+}
+.panel-primary:hover:not(:disabled) { filter: brightness(1.08); }
+.panel-dialog .room-code-card { flex-wrap: wrap; gap: .75rem; }
+.chat-feed { scrollbar-gutter: stable; }
+.chat-header, .chat-composer { flex: none; }
+.chat-header { background: linear-gradient(115deg, var(--glass-bg-active), transparent 70%); }
+.chat-bubble-ai {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--border-hairline);
+}
+@keyframes panel-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (max-height: 480px) {
+  .panel-dialog > header, .panel-dialog-body { padding: .6rem 1rem; }
+  .chat-header, .chat-composer { padding-block: .25rem; }
+  .app-chat details[open] > div { max-height: 18dvh; }
+}

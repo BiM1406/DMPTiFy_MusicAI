@@ -10,6 +10,26 @@ import {
 } from '../lib/api-client';
 
 export type LibraryView = 'discover' | 'charts' | 'library';
+export type PlaybackMode = 'normal' | 'shuffle' | 'repeat-all' | 'repeat-one';
+type AdvanceReason = 'manual' | 'ended';
+const playbackModeKey = 'dmptify-playback-mode';
+
+interface ShufflePlan {
+  queueIds: string[];
+  order: string[];
+  cursor: number;
+}
+
+function makeShufflePlan(queueIds: string[], currentId?: string): ShufflePlan {
+  const order = queueIds.filter(id => id !== currentId);
+  for (let index = order.length - 1; index > 0; index--) {
+    const pick = Math.floor(Math.random() * (index + 1));
+    [order[index], order[pick]] = [order[pick], order[index]];
+  }
+  const startsAtCurrent = currentId !== undefined && queueIds.includes(currentId);
+  if (startsAtCurrent) order.unshift(currentId);
+  return { queueIds, order, cursor: startsAtCurrent ? 0 : -1 };
+}
 
 interface AudioStore {
   // Playback state
@@ -21,8 +41,7 @@ interface AudioStore {
   volume: number;
   lastVolume: number;
   isMuted: boolean;
-  isShuffle: boolean;
-  repeatMode: 'off' | 'all' | 'one';
+  playbackMode: PlaybackMode;
   queue: Song[];
   catalog: Song[];
   chartsCatalog: Song[] | null;
@@ -40,12 +59,15 @@ interface AudioStore {
     songs: Song[];
     playlists: Playlist[];
     charts?: Song[];
+    preservePlayback?: boolean;
   }) => void;
   resetFilters: () => void;
 
   // UI state
   isLyricsOpen: boolean;
   isAiDrawerOpen: boolean;
+  isQueueOpen: boolean;
+  toggleQueuePanel: () => void;
   selectedMood: string;
   searchQuery: string;
   isSearchingRemote: boolean;
@@ -69,7 +91,9 @@ interface AudioStore {
   toggleMute: () => void;
   toggleShuffle: () => void;
   toggleRepeat: () => void;
-  nextSong: () => void;
+  restorePlaybackMode: () => void;
+  peekNextSong: (reason?: AdvanceReason) => Song | null;
+  nextSong: (reason?: AdvanceReason) => void;
   prevSong: () => void;
   toggleLike: (songId: string) => void;
   toggleAutoPip: () => void;
@@ -86,7 +110,48 @@ interface AudioStore {
   mergeSongsIntoCatalog: (songs: Song[]) => void;
 }
 
-export const useAudioStore = create<AudioStore>((set, get) => ({
+export const useAudioStore = create<AudioStore>((set, get) => {
+  let shufflePlan: ShufflePlan | null = null;
+  let restoredMode = false;
+
+  function setMode(playbackMode: PlaybackMode) {
+    restoredMode = true;
+    shufflePlan = null;
+    set({ playbackMode });
+    try { globalThis.localStorage?.setItem(playbackModeKey, playbackMode); } catch { /* Storage is optional. */ }
+  }
+
+  function currentShufflePlan() {
+    const { queue, currentSong } = get();
+    const queueIds = Array.from(new Set(queue.map(song => song.id)));
+    const currentId = currentSong?.id;
+    const currentMatches = shufflePlan && (shufflePlan.cursor === -1
+      ? !currentId || !queueIds.includes(currentId)
+      : shufflePlan.order[shufflePlan.cursor] === currentId);
+    if (!shufflePlan || !currentMatches) {
+      shufflePlan = makeShufflePlan(queueIds, currentId);
+    } else if (queueIds.length !== shufflePlan.queueIds.length ||
+        queueIds.some((id, index) => id !== shufflePlan?.queueIds[index])) {
+      const available = new Set(queueIds);
+      const planned = new Set(shufflePlan.order);
+      const played = shufflePlan.order.slice(0, shufflePlan.cursor + 1)
+        .filter(id => available.has(id) || id === currentId);
+      const upcoming = shufflePlan.order.slice(shufflePlan.cursor + 1)
+        .filter(id => available.has(id));
+      const additions = makeShufflePlan(queueIds.filter(id => !planned.has(id))).order;
+      shufflePlan = { queueIds, order: [...played, ...upcoming, ...additions], cursor: played.length - 1 };
+    }
+    return shufflePlan;
+  }
+
+  function changeTrack(song: Song) {
+    set(state => ({
+      currentSong: song, isPlaying: true, currentTime: 0, seekTarget: 0,
+      playbackError: null, playbackRequest: state.playbackRequest + 1,
+    }));
+  }
+
+  return ({
   currentSong: MOCK_SONGS[0],
   isPlaying: false,
   currentTime: 0,
@@ -95,8 +160,7 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
   volume: 0.8,
   lastVolume: 0.8,
   isMuted: false,
-  isShuffle: false,
-  repeatMode: 'all',
+  playbackMode: 'normal',
   queue: MOCK_SONGS,
   catalog: MOCK_SONGS,
   chartsCatalog: null,
@@ -113,6 +177,7 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
   setPlaybackError: (playbackError) => set({ playbackError, ...(playbackError ? { isPlaying: false } : {}) }),
   setView: (view, likedSection = false) => set((s) => ({
     view,
+    isLyricsOpen: false,
     likedSectionActive: view === 'library' && Boolean(likedSection),
     activePlaylistId: null,
     selectedMood: 'all',
@@ -130,6 +195,7 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
     if (!playlist) return {};
     return {
       activePlaylistId: id,
+      isLyricsOpen: false,
       view: 'discover',
       likedSectionActive: false,
       selectedMood: 'all',
@@ -214,14 +280,13 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
       catalog: songs,
       chartsCatalog: charts,
       playlists,
-      currentSong,
-      duration: nextDuration,
-      queue,
+      ...(payload.preservePlayback ? {} : { currentSong, duration: nextDuration, queue }),
     };
   }),
 
   isLyricsOpen: false,
   isAiDrawerOpen: false,
+  isQueueOpen: false,
   selectedMood: 'all',
   searchQuery: '',
   isSearchingRemote: false,
@@ -311,52 +376,66 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
     return { isMuted: true };
   }),
 
-  toggleShuffle: () => set((state) => ({ isShuffle: !state.isShuffle })),
-  toggleRepeat: () => set((state) => {
-    const modes: ('off' | 'all' | 'one')[] = ['off', 'all', 'one'];
-    const nextIdx = (modes.indexOf(state.repeatMode) + 1) % modes.length;
-    return { repeatMode: modes[nextIdx] };
-  }),
-
-  nextSong: () => {
-    const { queue, currentSong, isShuffle, repeatMode } = get();
-    if (!queue.length) return;
-    set({ playbackError: null, playbackRequest: get().playbackRequest + 1 });
-
-    const currentIdx = queue.findIndex((s) => s.id === currentSong?.id);
-    if (currentIdx === queue.length - 1 && repeatMode === 'off') {
-      set({ isPlaying: false, currentTime: 0, seekTarget: 0 });
+  restorePlaybackMode: () => {
+    if (restoredMode) return;
+    restoredMode = true;
+    try {
+      const mode = globalThis.localStorage?.getItem(playbackModeKey);
+      if (mode === 'normal' || mode === 'shuffle' || mode === 'repeat-all' || mode === 'repeat-one') {
+        set({ playbackMode: mode });
+      }
+    } catch { /* Use the default when storage is blocked. */ }
+  },
+  toggleShuffle: () => setMode(get().playbackMode === 'shuffle' ? 'normal' : 'shuffle'),
+  toggleRepeat: () => {
+    const mode = get().playbackMode;
+    setMode(mode === 'repeat-all' ? 'repeat-one' : mode === 'repeat-one' ? 'normal' : 'repeat-all');
+  },
+  peekNextSong: (reason = 'manual') => {
+    const { queue, currentSong, playbackMode } = get();
+    if (playbackMode === 'repeat-one' && reason === 'ended') return currentSong;
+    if (playbackMode === 'shuffle') {
+      const plan = currentShufflePlan();
+      return queue.find(song => song.id === plan.order[plan.cursor + 1]) ?? null;
+    }
+    const currentIndex = queue.findIndex(song => song.id === currentSong?.id);
+    return queue[currentIndex + 1] ??
+      (playbackMode === 'repeat-all' || playbackMode === 'repeat-one' ? queue[0] ?? null : null);
+  },
+  nextSong: (reason = 'manual') => {
+    const state = get();
+    const upcoming = state.peekNextSong(reason);
+    if (!upcoming) {
+      if (state.queue.length || reason === 'ended') {
+        set({ isPlaying: false, currentTime: 0, seekTarget: 0, playbackError: null });
+      }
       return;
     }
-
-    // Xử lý riêng khi danh sách phát chỉ có đúng 1 bài
-    if (queue.length === 1) {
-      set({ currentSong: queue[0], isPlaying: true, currentTime: 0, seekTarget: 0 });
-      return;
-    }
-
-    if (isShuffle) {
-      const candidates = queue.filter((song) => song.id !== currentSong?.id);
-      const randomSong = candidates[Math.floor(Math.random() * candidates.length)];
-      set({ currentSong: randomSong, isPlaying: true, currentTime: 0, seekTarget: 0 });
-      return;
-    }
-
-    const nextIdx = (currentIdx + 1) % queue.length;
-    set({ currentSong: queue[nextIdx], isPlaying: true, currentTime: 0, seekTarget: 0 });
+    if (state.playbackMode === 'shuffle') currentShufflePlan().cursor++;
+    changeTrack(upcoming);
   },
 
   prevSong: () => {
-    const { queue, currentSong, currentTime } = get();
-    set({ playbackError: null, playbackRequest: get().playbackRequest + 1 });
+    const { queue, currentSong, currentTime, playbackMode } = get();
     if (currentTime > 3) {
-      set({ currentTime: 0, seekTarget: 0 });
+      set(state => ({ currentTime: 0, seekTarget: 0, playbackError: null, playbackRequest: state.playbackRequest + 1 }));
       return;
     }
     if (!queue.length) return;
+    if (playbackMode === 'shuffle') {
+      const plan = currentShufflePlan();
+      const previous = queue.find(song => song.id === plan.order[plan.cursor - 1]);
+      if (previous) {
+        plan.cursor--;
+        changeTrack(previous);
+      } else if (plan.cursor === -1) get().nextSong();
+      else set({ currentTime: 0, seekTarget: 0, playbackError: null });
+      return;
+    }
     const currentIdx = queue.findIndex((s) => s.id === currentSong?.id);
-    const prevIdx = currentIdx === -1 ? 0 : (currentIdx - 1 + queue.length) % queue.length;
-    set({ currentSong: queue[prevIdx], isPlaying: true, currentTime: 0, seekTarget: 0 });
+    const wraps = playbackMode === 'repeat-all' || playbackMode === 'repeat-one';
+    const prevIdx = currentIdx === 0 && wraps ? queue.length - 1 : Math.max(0, currentIdx - 1);
+    changeTrack(queue[prevIdx]);
   },
 
   toggleLike: (songId) => {
@@ -390,13 +469,16 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
   toggleLyrics: () =>
     set((state) => ({
       isLyricsOpen: !state.isLyricsOpen,
-      isAiDrawerOpen: !state.isLyricsOpen ? false : state.isAiDrawerOpen,
     })),
   toggleAiDrawer: () =>
     set((state) => ({
       isAiDrawerOpen: !state.isAiDrawerOpen,
-      isLyricsOpen: !state.isAiDrawerOpen ? false : state.isLyricsOpen,
+      isQueueOpen: false,
     })),
+  toggleQueuePanel: () => set(state => ({
+    isQueueOpen: !state.isQueueOpen,
+    isAiDrawerOpen: false,
+  })),
   setMoodFilter: (mood) => {
     if (mood === 'liked') { get().setView('library', true); return; }
     set({ selectedMood: mood });
@@ -480,4 +562,5 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
       isSearchingRemote: false,
       remoteSearchResults: null,
     }),
-}));
+  });
+});

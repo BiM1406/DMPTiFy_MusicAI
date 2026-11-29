@@ -31,13 +31,13 @@ export class PlaylistsController {
     return ok(playlist);
   }
 
-  @Public()
   @Patch(':id/songs')
   async updatePlaylistSongs(
     @Param('id') id: string,
     @Body() body: UpdatePlaylistSongsBody,
+    @CurrentUser() user: Pick<AuthenticatedUser, 'id'>,
   ) {
-    const playlist = await this.catalogService.updatePlaylistSongs(id, body?.songIds);
+    const playlist = await this.catalogService.updatePlaylistSongs(id, body?.songIds, user.id);
     return ok(playlist);
   }
 }

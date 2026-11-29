@@ -60,7 +60,7 @@ export interface SongLyricsResult {
 
 export type ApiMutationResult<T> =
   | { ok: true; data: T }
-  | { ok: false; error: string; statusCode?: number };
+  | { ok: false; error: string; statusCode?: number; code?: string };
 
 export interface AiMoodChatResult {
   replyText: string;
@@ -122,23 +122,27 @@ export function getStoredAccessToken(): string | null {
     return null;
   }
   try {
-    const token = storage.getItem(ACCESS_TOKEN_STORAGE_KEY);
+    const token = (typeof window !== 'undefined' ? window.sessionStorage?.getItem(ACCESS_TOKEN_STORAGE_KEY) : null)
+      ?? storage.getItem(ACCESS_TOKEN_STORAGE_KEY);
     return typeof token === 'string' && token.trim() ? token.trim() : null;
   } catch {
     return null;
   }
 }
 
-export function setStoredAccessToken(token: string | null): void {
+export function setStoredAccessToken(token: string | null, remember = true): void {
   const storage = getStorage();
   if (!storage) {
     return;
   }
   try {
-    if (token && token.trim()) {
+    const session = typeof window !== 'undefined' ? window.sessionStorage : null;
+    session?.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    storage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    if (token && token.trim() && remember) {
       storage.setItem(ACCESS_TOKEN_STORAGE_KEY, token.trim());
-    } else {
-      storage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    } else if (token && token.trim()) {
+      session?.setItem(ACCESS_TOKEN_STORAGE_KEY, token.trim());
     }
   } catch {
     // Storage access can fail in restricted browser contexts.
@@ -233,7 +237,7 @@ async function requestApiDetailed<T>(
         typeof payload?.error?.message === 'string' && payload.error.message.trim()
           ? payload.error.message
           : `Yêu cầu thất bại (HTTP ${response.status})`;
-      return { ok: false, error: errorMsg, statusCode: response.status };
+      return { ok: false, error: errorMsg, statusCode: response.status, code: payload?.error?.code };
     }
 
     if (!payload || payload.success !== true || !('data' in payload)) {
@@ -383,6 +387,7 @@ export async function sendAiMoodChat(
 }
 
 export async function loginAccount(input: {
+  rememberMe?: boolean;
   email: string;
   password: string;
 }): Promise<ApiMutationResult<AuthSessionResult>> {
@@ -391,9 +396,32 @@ export async function loginAccount(input: {
     body: {
       email: input.email.trim(),
       password: input.password,
+      rememberMe: input.rememberMe,
     },
   });
 }
+
+export interface OtpChallenge {
+  challengeId: string;
+  emailMasked: string;
+  expiresAt: number;
+  resendAt: number;
+  serverTime: number;
+  deliveryFailed: boolean;
+}
+
+export const startRegistration = (body: { fullName: string; email: string; password: string; acceptTerms: boolean }) =>
+  requestApiDetailed<OtpChallenge>('/v1/auth/register', { method: 'POST', body, timeoutMs: 25000 });
+export const startPasswordReset = (email: string) =>
+  requestApiDetailed<OtpChallenge>('/v1/auth/forgot-password', { method: 'POST', body: { email } });
+export const resendAuthOtp = (challengeId: string, reset: boolean) =>
+  requestApiDetailed<OtpChallenge>(reset ? '/v1/auth/resend-reset-otp' : '/v1/auth/resend-otp', {
+    method: 'POST', body: { challengeId }, timeoutMs: 25000,
+  });
+export const submitAuthOtp = (challengeId: string, otp: string, newPassword?: string) =>
+  requestApiDetailed<{ verified: boolean }>(newPassword === undefined ? '/v1/auth/verify-email' : '/v1/auth/reset-password', {
+    method: 'POST', body: { challengeId, otp, newPassword },
+  });
 
 export async function registerAccount(input: {
   fullName: string;

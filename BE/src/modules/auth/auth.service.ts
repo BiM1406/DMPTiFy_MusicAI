@@ -1,6 +1,6 @@
 import {
   BadRequestException,
-  ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
@@ -13,15 +13,10 @@ import { GoogleOAuthService } from './google-oauth.service.js';
 import { JwtTokenService } from './jwt.service.js';
 import { PasswordService } from './password.service.js';
 
-export interface RegisterInput {
-  email: string;
-  password: string;
-  fullName: string;
-}
-
 export interface LoginInput {
   email: string;
   password: string;
+  rememberMe?: boolean;
 }
 
 export interface GoogleLoginInput {
@@ -33,8 +28,6 @@ export interface AuthResponse {
   user: AuthenticatedUser;
 }
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 @Injectable()
 export class AuthService {
   constructor(
@@ -44,49 +37,23 @@ export class AuthService {
     @Inject(GoogleOAuthService) private readonly googleOAuth: GoogleOAuthService,
   ) {}
 
-  async register(input: RegisterInput): Promise<AuthResponse> {
-    const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
-    const password = typeof input?.password === 'string' ? input.password : '';
-    const fullName = typeof input?.fullName === 'string' ? input.fullName.trim() : '';
-
-    if (!EMAIL_PATTERN.test(email)) {
-      throw new BadRequestException('Invalid email format');
-    }
-    if (password.length < 6 || password.length > 128) {
-      throw new BadRequestException('Password must be between 6 and 128 characters');
-    }
-    if (!fullName || fullName.length > 120) {
-      throw new BadRequestException('Full name must be between 1 and 120 characters');
-    }
-
-    const existing = await this.database.findUserByEmail(email);
-    if (existing) {
-      throw new ConflictException('Email is already registered');
-    }
-
-    const passwordHash = await this.passwordService.hash(password);
-    const created = await this.database.createUser({
-      email,
-      passwordHash,
-      fullName,
-      role: 'USER',
-      planTier: 'FREE',
-    });
-
-    const user = toAuthenticatedUser(created);
-    const accessToken = this.jwtService.sign(user);
-    return { accessToken, user };
-  }
-
   async login(input: LoginInput): Promise<AuthResponse> {
     const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
     const password = typeof input?.password === 'string' ? input.password : '';
 
-    if (!email || !password) {
+    if (!email || !password || email.length > 255 || password.length > 128) {
       throw new BadRequestException('Email and password are required');
     }
 
     const userRecord = await this.database.findUserByEmail(email);
+    if (!userRecord) {
+      const pending = await this.database.findPendingRegistration(email);
+      if (pending?.passwordHash && !pending.consumedAt &&
+          pending.expiresAt.getTime() + 24 * 3_600_000 > Date.now() &&
+          await this.passwordService.verify(password, pending.passwordHash)) {
+        throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Hãy xác thực email trước khi đăng nhập.' });
+      }
+    }
     if (!userRecord || !userRecord.passwordHash) {
       throw new UnauthorizedException('Invalid email or password');
     }
@@ -96,8 +63,11 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
+    if (userRecord.status === 'SUSPENDED') {
+      throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tài khoản đang bị tạm khóa.' });
+    }
     const user = toAuthenticatedUser(userRecord);
-    const accessToken = this.jwtService.sign(user);
+    const accessToken = this.jwtService.sign(user, input.rememberMe === false ? 3600 : undefined, userRecord.sessionVersion);
     return { accessToken, user };
   }
 
@@ -113,6 +83,9 @@ export class AuthService {
     if (!userRecord) {
       const existingByEmail = await this.database.findUserByEmail(googleProfile.email);
       if (existingByEmail) {
+        if (!googleProfile.canLinkEmail || existingByEmail.googleId || existingByEmail.status === 'SUSPENDED') {
+          throw new ForbiddenException('Tài khoản này cần đăng nhập bằng phương thức đã liên kết.');
+        }
         userRecord = await this.database.updateUserGoogleLink(
           existingByEmail.id,
           googleProfile.googleId,
@@ -131,8 +104,11 @@ export class AuthService {
       }
     }
 
+    if (userRecord.status === 'SUSPENDED') {
+      throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tài khoản đang bị tạm khóa.' });
+    }
     const user = toAuthenticatedUser(userRecord);
-    const accessToken = this.jwtService.sign(user);
+    const accessToken = this.jwtService.sign(user, undefined, userRecord.sessionVersion);
     return { accessToken, user };
   }
 

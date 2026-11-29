@@ -2,6 +2,7 @@ import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { AppConfigService } from '../../config/env.config.js';
 
 export interface GoogleUserProfile {
+  canLinkEmail: boolean;
   googleId: string;
   email: string;
   fullName: string;
@@ -9,6 +10,7 @@ export interface GoogleUserProfile {
 }
 
 interface GoogleTokenInfoResponse {
+  hd?: string;
   sub?: string;
   email?: string;
   email_verified?: string | boolean;
@@ -38,6 +40,7 @@ export class GoogleOAuthService {
 
     const fullName = rawName.trim() || email.split('@')[0];
     return {
+      canLinkEmail: true,
       googleId: `mock-google:${email}`,
       email,
       fullName,
@@ -51,7 +54,7 @@ export class GoogleOAuthService {
       throw new UnauthorizedException('Google ID token is required');
     }
 
-    const isSandboxAllowed = !this.config.googleClientId || this.config.nodeEnv !== 'production';
+    const isSandboxAllowed = this.config.nodeEnv === 'test';
     if (trimmed.startsWith('mock-google:')) {
       if (!isSandboxAllowed) {
         throw new UnauthorizedException('Mock Google login is disabled in production');
@@ -59,6 +62,9 @@ export class GoogleOAuthService {
       return this.parseMockToken(trimmed);
     }
 
+    if (!this.config.googleClientId) {
+      throw new UnauthorizedException('Google login is not configured');
+    }
     let response: Response;
     try {
       const endpoint = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(trimmed)}`;
@@ -76,16 +82,17 @@ export class GoogleOAuthService {
       throw new UnauthorizedException('Google token is missing required user claims');
     }
 
-    if (data.email_verified === false || data.email_verified === 'false') {
+    if (data.email_verified !== true && data.email_verified !== 'true') {
       throw new UnauthorizedException('Google email is not verified');
     }
 
-    if (this.config.googleClientId && data.aud && data.aud !== this.config.googleClientId) {
+    if (data.aud !== this.config.googleClientId) {
       throw new UnauthorizedException('Google token audience mismatch');
     }
 
     const normalizedEmail = data.email.trim().toLowerCase();
     return {
+      canLinkEmail: normalizedEmail.endsWith('@gmail.com') || Boolean(data.hd),
       googleId: data.sub,
       email: normalizedEmail,
       fullName: data.name?.trim() || normalizedEmail.split('@')[0],

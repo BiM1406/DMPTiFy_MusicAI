@@ -6,10 +6,14 @@ import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { RolesGuard } from './guards/roles.guard.js';
 import { JwtTokenService } from './jwt.service.js';
 import { PasswordService } from './password.service.js';
+import { OtpService } from './otp.service.js';
+import { AuthMailService } from './auth-mail.service.js';
 
 @Module({
   controllers: [AuthController],
   providers: [
+    OtpService,
+    AuthMailService,
     PasswordService,
     JwtTokenService,
     GoogleOAuthService,

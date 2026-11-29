@@ -24,22 +24,25 @@ async function refreshLibraryAfterAuth(): Promise<void> {
   if (typeof fetch !== 'function') {
     return;
   }
+  const requestedToken = getStoredAccessToken();
   const [songs, charts, playlists] = await Promise.all([
     fetchSongs(),
     fetchCharts(),
     fetchPlaylists(),
   ]);
-  if (songs && songs.length > 0) {
+  if (requestedToken === getStoredAccessToken() && songs && songs.length > 0) {
     const currentPlaylists = useAudioStore.getState().playlists;
     useAudioStore.getState().hydrateFromBackend({
       songs,
       playlists: playlists ?? currentPlaylists,
       charts: charts ?? undefined,
+      preservePlayback: true,
     });
   }
 }
 
 interface AuthStore {
+  acceptSession: (accessToken: string, user: AuthUser, remember: boolean) => void;
   user: AuthUser | null;
   isAuthModalOpen: boolean;
   authMode: AuthModalMode;
@@ -57,6 +60,11 @@ interface AuthStore {
 }
 
 export const useAuthStore = create<AuthStore>((set) => ({
+  acceptSession: (accessToken, user, remember) => {
+    setStoredAccessToken(accessToken, remember);
+    set({ user });
+    void refreshLibraryAfterAuth();
+  },
   user: null,
   isAuthModalOpen: false,
   authMode: 'login',

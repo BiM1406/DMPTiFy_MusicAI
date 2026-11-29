@@ -18,6 +18,7 @@ interface JamStore {
   myName: string;
   initialCode: string;
   isConnecting: boolean;
+  streamStatus: 'connecting' | 'online' | 'reconnecting';
   error: string | null;
 
   openModal: (code?: string) => void;
@@ -50,6 +51,10 @@ function connectRoomStream(code: string, setRoom: (r: JamRoomDto) => void) {
 
   const es = new EventSource(url);
   eventSourceInstance = es;
+  useJamStore.setState({ streamStatus: 'connecting' });
+  es.onopen = () => {
+    if (eventSourceInstance === es) useJamStore.setState({ streamStatus: 'online' });
+  };
 
   es.onmessage = (event) => {
     try {
@@ -95,7 +100,7 @@ function connectRoomStream(code: string, setRoom: (r: JamRoomDto) => void) {
   };
 
   es.onerror = () => {
-    // SSE will automatically reconnect
+    if (eventSourceInstance === es) useJamStore.setState({ streamStatus: 'reconnecting' });
   };
 }
 
@@ -115,6 +120,7 @@ export const useJamStore = create<JamStore>((set, get) => {
     myName: 'Anh Đạt',
     initialCode: '',
     isConnecting: false,
+    streamStatus: 'connecting',
     error: null,
 
     openModal: (code = '') => set({ isModalOpen: true, initialCode: code, error: null }),

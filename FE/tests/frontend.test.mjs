@@ -30,17 +30,115 @@ function loadStore(entry = 'src/store/useAudioStore.ts', globals = {}) {
 test('repeat off stops a one-song queue', () => {
   const s = loadStore();
   const song = s.getState().queue[0];
-  s.setState({ queue: [song], currentSong: song, isPlaying: true, repeatMode: 'off' });
-  s.getState().nextSong();
+  s.setState({ queue: [song], currentSong: song, isPlaying: true });
+  s.getState().nextSong('ended');
   assert.equal(s.getState().isPlaying, false);
 });
 
-test('shuffle does not bypass repeat off at the end', () => {
+test('playback controls are exclusive and preserve playback position and the original queue', () => {
   const s = loadStore();
-  const queue = s.getState().queue;
-  s.setState({ currentSong: queue.at(-1), isShuffle: true, repeatMode: 'off', isPlaying: true });
+  const original = s.getState();
+  s.setState({ currentTime: 32, isPlaying: true });
+  for (const [action, expected] of [
+    ['toggleShuffle', 'shuffle'], ['toggleRepeat', 'repeat-all'],
+    ['toggleRepeat', 'repeat-one'], ['toggleRepeat', 'normal'],
+    ['toggleRepeat', 'repeat-all'], ['toggleRepeat', 'repeat-one'],
+    ['toggleShuffle', 'shuffle'], ['toggleShuffle', 'normal'],
+  ]) {
+    s.getState()[action]();
+    assert.equal(s.getState().playbackMode, expected);
+    assert.equal(s.getState().currentTime, 32);
+    assert.equal(s.getState().currentSong, original.currentSong);
+    assert.equal(s.getState().queue, original.queue);
+    assert.equal(s.getState().playbackRequest, original.playbackRequest);
+    assert.equal(s.getState().isPlaying, true);
+  }
+});
+
+test('shuffle preloads exactly the next track, visits each track once, and preserves Previous history', () => {
+  const s = loadStore();
+  const queue = s.getState().queue.slice(0, 5);
+  s.setState({ queue, currentSong: queue[4], isPlaying: true });
+  s.getState().toggleShuffle();
+  const order = [queue[4].id];
+  while (s.getState().peekNextSong()) {
+    const peek = s.getState().peekNextSong();
+    assert.equal(s.getState().peekNextSong('ended').id, peek.id);
+    s.getState().nextSong('ended');
+    assert.equal(s.getState().currentSong.id, peek.id);
+    assert.ok(!order.includes(peek.id));
+    order.push(peek.id);
+  }
+  assert.equal(order.length, queue.length);
+  s.getState().prevSong();
+  assert.equal(s.getState().currentSong.id, order.at(-2));
   s.getState().nextSong();
+  assert.equal(s.getState().currentSong.id, order.at(-1));
+  s.getState().nextSong('ended');
   assert.equal(s.getState().isPlaying, false);
+  assert.equal(s.getState().queue, queue);
+});
+
+test('adding a track in Shuffle preserves the prepared next track and played history', () => {
+  const s = loadStore();
+  const tracks = s.getState().queue.slice(0, 5);
+  s.setState({ queue: tracks.slice(0, 4), currentSong: tracks[0] });
+  s.getState().toggleShuffle();
+  s.getState().nextSong();
+  const played = s.getState().currentSong;
+  const scheduled = s.getState().peekNextSong();
+  s.setState({ queue: tracks });
+  assert.equal(s.getState().peekNextSong(), scheduled);
+  s.getState().prevSong();
+  assert.equal(s.getState().currentSong, tracks[0]);
+  s.getState().nextSong();
+  assert.equal(s.getState().currentSong, played);
+});
+
+test('Repeat One only loops on ended, while Repeat All wraps and manual skips remain possible', () => {
+  const s = loadStore();
+  const queue = s.getState().queue.slice(0, 3);
+  s.setState({ queue, currentSong: queue[2], isPlaying: true });
+  s.getState().toggleRepeat();
+  s.getState().nextSong('ended');
+  assert.equal(s.getState().currentSong, queue[0]);
+  s.getState().toggleRepeat();
+  assert.equal(s.getState().peekNextSong('ended'), queue[0]);
+  assert.equal(s.getState().peekNextSong('manual'), queue[1]);
+  s.setState({ currentTime: 50 });
+  s.getState().nextSong('ended');
+  assert.equal(s.getState().currentSong, queue[0]);
+  assert.equal(s.getState().currentTime, 0);
+  s.getState().nextSong();
+  assert.equal(s.getState().currentSong, queue[1]);
+  s.getState().prevSong();
+  assert.equal(s.getState().currentSong, queue[0]);
+  s.getState().prevSong();
+  assert.equal(s.getState().currentSong, queue[2]);
+});
+
+test('one-track Shuffle and an empty queue stop cleanly at the end', () => {
+  const s = loadStore();
+  const song = s.getState().queue[0];
+  s.getState().toggleShuffle();
+  for (const queue of [[song], []]) {
+    s.setState({ queue, currentSong: song, isPlaying: true });
+    s.getState().nextSong('ended');
+    assert.equal(s.getState().isPlaying, false);
+    assert.equal(s.getState().currentSong, song);
+  }
+});
+
+test('reload only restores a valid single mode, never conflicting legacy flags', () => {
+  let stored = '{"isShuffle":true,"repeatMode":"all"}';
+  const localStorage = { getItem: () => stored, setItem: (_, value) => { stored = value; } };
+  const initial = loadStore(undefined, { localStorage });
+  initial.getState().restorePlaybackMode();
+  assert.equal(initial.getState().playbackMode, 'normal');
+  initial.getState().toggleRepeat();
+  const reloaded = loadStore(undefined, { localStorage });
+  reloaded.getState().restorePlaybackMode();
+  assert.equal(reloaded.getState().playbackMode, 'repeat-all');
 });
 
 test('playlist selection defines the playback queue and preserves likes', () => {
@@ -189,6 +287,34 @@ test('unknown navigation values fall back without changing playback', () => {
   assert.equal(route.mood, 'all');
 });
 
+test('registration requires valid identity, backend password length, matching confirmation and consent', () => {
+  const { emptyRegistration, validateRegistration } = loadStore('src/components/auth/registration-validation.ts');
+  assert.equal(Object.values(validateRegistration(emptyRegistration)).filter(Boolean).length, 5);
+  const valid = { fullName: 'Nguyễn Văn An', email: 'an@example.test', password: '12345678', confirm: '12345678', terms: true };
+  assert.ok(Object.values(validateRegistration(valid)).every(value => !value));
+  assert.ok(validateRegistration({ ...valid, email: 'an@example' }).email);
+  assert.ok(validateRegistration({ ...valid, password: '1234567' }).password);
+  assert.ok(validateRegistration({ ...valid, confirm: 'not matching' }).confirm);
+  assert.ok(validateRegistration({ ...valid, terms: false }).terms);
+});
+
+test('OTP rejects incomplete session records and preserves countdown across reload', () => {
+  const otp = loadStore('src/components/auth/otp-challenge.ts');
+  assert.equal(otp.parseChallenge('{"challengeId":"incomplete"}'), null);
+  assert.equal(otp.parseChallenge('{'), null);
+  const challenge = {
+    challengeId: 'challenge', emailMasked: 'b***@example.test', deliveryFailed: false,
+    serverTime: 100000, expiresAt: 400000, resendAt: 160000, offset: -5000,
+  };
+  assert.equal(otp.parseChallenge(JSON.stringify({ ...challenge, emailMasked: '' })), null);
+  assert.equal(otp.parseChallenge(JSON.stringify({ ...challenge, expiresAt: null })), null);
+  const restored = otp.parseChallenge(JSON.stringify(challenge));
+  assert.equal(restored.emailMasked, challenge.emailMasked);
+  assert.equal(otp.otpTiming(restored, 125001).wait, 40);
+  assert.equal(otp.otpTiming(restored, 405000).expires, 0);
+  assert.equal(otp.formatCountdown(45), '00:45');
+});
+
 test('reduced motion disables programmatic smooth scrolling', () => {
   const reduced = loadStore('src/lib/motion.ts', { window: { matchMedia: () => ({ matches: true }) } });
   const regular = loadStore('src/lib/motion.ts', { window: { matchMedia: () => ({ matches: false }) } });
@@ -237,6 +363,22 @@ test('library view distinguishes primary library nav from liked songs shortcut',
   s.getState().setView('library', true);
   assert.equal(s.getState().view, 'library');
   assert.equal(s.getState().likedSectionActive, true);
+});
+
+test('switching listening panels preserves queue, progress and current track', () => {
+  const store = loadStore();
+  store.getState().setCurrentTime(27);
+  const before = store.getState();
+  before.toggleAiDrawer();
+  store.getState().toggleQueuePanel();
+  assert.equal(store.getState().isAiDrawerOpen, false);
+  assert.equal(store.getState().isQueueOpen, true);
+  store.getState().toggleAiDrawer();
+  assert.equal(store.getState().isQueueOpen, false);
+  assert.equal(store.getState().isAiDrawerOpen, true);
+  assert.equal(store.getState().queue, before.queue);
+  assert.equal(store.getState().currentSong, before.currentSong);
+  assert.equal(store.getState().currentTime, 27);
 });
 
 test('useAudioStore manages Spotify-grade crossfade duration (0-12s) and dual-deck equal-power curve', () => {

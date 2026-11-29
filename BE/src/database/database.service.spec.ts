@@ -155,10 +155,11 @@ describe('DatabaseService (3NF In-Memory & Auto Fallback)', () => {
       'song-3',
       'song-2',
       'song-3',
-    ]);
+    ], DEMO_USER_ID);
+    expect(await db.updatePlaylistSongs(createdPlaylist.id, [], 'other-user')).toBeNull();
     expect(updated?.songIds).toEqual(['song-3', 'song-2']);
     expect(updated?.songsCount).toBe(2);
-    expect(await db.updatePlaylistSongs('missing-pl', ['song-1'])).toBeNull();
+    expect(await db.updatePlaylistSongs('missing-pl', ['song-1'], DEMO_USER_ID)).toBeNull();
 
     const chat = await db.createAiChatLog({
       userId: DEMO_USER_ID,

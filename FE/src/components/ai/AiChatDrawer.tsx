@@ -6,6 +6,7 @@ import { useAudioStore } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { MOCK_SONGS } from '../../lib/mock-songs';
 import { Song } from '../../types/music';
+import { useDockedPanel } from '../../hooks/useDockedPanel';
 import { usePanelFocus } from '../../hooks/usePanelFocus';
 import { preferredScrollBehavior } from '../../lib/motion';
 import { sendAiMoodChat } from '../../lib/api-client';
@@ -15,6 +16,7 @@ interface ChatMessage {
   id: string;
   sender: 'user' | 'ai';
   text: string;
+  localRecommendation?: boolean;
   detectedMood?: string;
   targetBpm?: number;
   recommendedSongs?: Song[];
@@ -83,7 +85,8 @@ export const AiChatDrawer: React.FC = () => {
   const catalog = useAudioStore((s) => s.catalog);
   const authUser = useAuthStore((s) => s.user);
   const panelRef = useRef<HTMLElement>(null);
-  usePanelFocus(panelRef, isAiDrawerOpen, true);
+  const docked = useDockedPanel();
+  usePanelFocus(panelRef, isAiDrawerOpen && !docked, true, toggleAiDrawer);
 
   const [inputMessage, setInputMessage] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
@@ -110,17 +113,12 @@ export const AiChatDrawer: React.FC = () => {
       abortRef.current?.abort();
     };
   }, []);
-  useEffect(() => {
-    if (!isAiDrawerOpen) return;
-    const close = (e: KeyboardEvent) => { if (e.key === 'Escape') toggleAiDrawer(); };
-    window.addEventListener('keydown', close);
-    return () => window.removeEventListener('keydown', close);
-  }, [isAiDrawerOpen, toggleAiDrawer]);
 
   // Auto-scroll chat feed to latest message
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: preferredScrollBehavior() });
-  }, [messages, isTyping]);
+    const scroll = messagesEndRef.current?.parentElement;
+    scroll?.scrollTo({ top: scroll.scrollHeight, behavior: preferredScrollBehavior() });
+  }, [messages, isTyping, isAiDrawerOpen]);
 
   const handleSendMessage = async (textToSend?: string) => {
     const text = textToSend || inputMessage;
@@ -179,6 +177,7 @@ export const AiChatDrawer: React.FC = () => {
         id: `ai-${++messageIdRef.current}`,
         sender: 'ai',
         text: fallback.replyText,
+        localRecommendation: true,
         detectedMood: fallback.detectedMood,
         targetBpm: fallback.targetBpm,
         recommendedSongs: fallback.recommendedSongs,
@@ -194,19 +193,21 @@ export const AiChatDrawer: React.FC = () => {
   if (!isAiDrawerOpen) return null;
 
   return (
-    <aside data-overlay-panel ref={panelRef} role="dialog" aria-label="Trò chuyện cảm xúc · có thể sử dụng thanh phát nhạc" tabIndex={-1} data-chat className="fixed top-0 right-0 bottom-player w-full sm:w-[420px] bg-surface-chrome border-l border-border-hairline z-50 flex flex-col justify-between animate-in slide-in-from-right transition-colors">
+    <>
+    {!docked && <button type="button" data-panel-backdrop tabIndex={-1} aria-label="Đóng trò chuyện" className="chat-backdrop" onClick={toggleAiDrawer} />}
+    <aside data-glass="drawer" ref={panelRef} role={docked ? 'complementary' : 'dialog'} onKeyDown={event => { if (docked && !event.defaultPrevented && event.key === 'Escape') toggleAiDrawer(); }} aria-label="Trò chuyện cảm xúc · có thể sử dụng thanh phát nhạc" tabIndex={-1} data-chat className="app-chat flex flex-col animate-in slide-in-from-right transition-colors">
       {/* Header */}
-      <div className="p-4 border-b border-border-hairline flex items-center justify-between bg-surface-raised">
+      <div className="chat-header p-4 border-b border-border-hairline flex items-center justify-between">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-white/5 flex items-center justify-center text-slate-700 dark:text-slate-300">
             <MessageCircle className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              Trò chuyện cảm xúc
+            <h2>
+              Trợ lý âm nhạc
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Phân tích tâm trạng & gợi ý Playlist
+              Gợi ý theo tâm trạng
             </p>
           </div>
         </div>
@@ -222,7 +223,7 @@ export const AiChatDrawer: React.FC = () => {
       </div>
 
       {/* Message Chat Feed */}
-      <div aria-live="polite" aria-busy={isTyping} className="min-h-0 flex-1 overflow-y-auto p-4 flex flex-col gap-4 spotify-scroll">
+      <div role="log" aria-label="Lịch sử trò chuyện" aria-live="polite" aria-busy={isTyping} className="chat-feed min-h-0 flex-1 overflow-y-auto p-4 flex flex-col gap-4 spotify-scroll">
         {messages.map((msg) => (
           <div
             key={msg.id}
@@ -247,11 +248,12 @@ export const AiChatDrawer: React.FC = () => {
             <div
               className={`select-text min-w-0 p-3.5 rounded-xl max-w-[90%] text-base leading-relaxed [overflow-wrap:anywhere] ${
                 msg.sender === 'user'
-                  ? 'bg-emerald-700 text-white rounded-tr-none'
-                  : 'bg-slate-100 text-slate-900 dark:bg-white/10 dark:text-white rounded-tl-none border border-slate-200 dark:border-white/5'
+                  ? 'chat-bubble-user rounded-tr-sm'
+                  : 'chat-bubble-ai rounded-tl-sm'
               }`}
             >
               {msg.text}
+              {msg.localRecommendation && <small className="mt-2 block text-xs">Gợi ý ngoại tuyến từ thư viện hiện tại</small>}
             </div>
 
             {/* AI Function Calling Analysis Card */}
@@ -275,7 +277,7 @@ export const AiChatDrawer: React.FC = () => {
                 {msg.recommendedSongs && (
                   <div className="flex flex-col gap-1.5 pt-2 border-t border-border-hairline">
                     <span className="text-xs text-slate-600 dark:text-slate-400 font-medium">
-                      Playlist Đề Xuất:
+                      Danh sách đề xuất
                     </span>
                     {msg.recommendedSongs.map((song) => (
                       <button
@@ -347,7 +349,7 @@ export const AiChatDrawer: React.FC = () => {
       </details>
 
       {/* Input Box */}
-      <div className="p-3.5 border-t border-border-hairline bg-surface-chrome flex items-center gap-2">
+      <form className="chat-composer p-3 border-t border-border-hairline flex items-center gap-2" onSubmit={event => { event.preventDefault(); void handleSendMessage(); }}>
         <label htmlFor="chat-message" className="sr-only">Tin nhắn trò chuyện</label>
         <input
           id="chat-message"
@@ -357,20 +359,20 @@ export const AiChatDrawer: React.FC = () => {
           maxLength={2000}
           value={inputMessage}
           onChange={(e) => setInputMessage(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && handleSendMessage()}
-          placeholder="Tâm sự tâm trạng của anh hôm nay..."
-          className="min-w-0 h-11 flex-1 bg-surface-raised border border-border-hairline rounded-lg px-3 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
+          onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }}
+          placeholder="Bạn đang cảm thấy thế nào?"
+          className="panel-input min-w-0 h-11 flex-1 bg-surface-raised border border-border-hairline rounded-lg px-3 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
         />
         <button
-          type="button"
+          type="submit"
           aria-label="Gửi tin nhắn"
           disabled={isTyping || !inputMessage.trim()}
-          onClick={() => handleSendMessage()}
-          className="w-11 h-11 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          className="panel-primary w-11 h-11 rounded-lg flex items-center justify-center shrink-0 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <Send className="w-4 h-4" />
         </button>
-      </div>
+      </form>
     </aside>
+    </>
   );
 };

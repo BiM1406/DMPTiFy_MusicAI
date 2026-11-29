@@ -133,7 +133,7 @@ describe('CatalogService & Controllers', () => {
 
     const updatedRes = await playlistsController.updatePlaylistSongs(createdRes.data.id, {
       songIds: ['song-3'],
-    });
+    }, { id: DEMO_USER_ID });
     expect(updatedRes.data.songIds).toEqual(['song-3']);
     expect(updatedRes.data.songsCount).toBe(1);
 
@@ -146,7 +146,7 @@ describe('CatalogService & Controllers', () => {
     await expect(
       catalogService.createPlaylist({ title: 'Bad Song', songIds: ['unknown-song'] }),
     ).rejects.toThrow(BadRequestException);
-    await expect(catalogService.updatePlaylistSongs('missing-pl', ['song-1'])).rejects.toThrow(
+    await expect(catalogService.updatePlaylistSongs('missing-pl', ['song-1'], DEMO_USER_ID)).rejects.toThrow(
       NotFoundException,
     );
   });

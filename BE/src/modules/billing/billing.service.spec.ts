@@ -118,6 +118,7 @@ describe('BillingService', () => {
     await expect(service.createPaymentUrl({ amountVnd: 0 })).rejects.toThrow(BadRequestException);
     await expect(service.createPaymentUrl({ amountVnd: -5000 })).rejects.toThrow(BadRequestException);
 
+    await expect(service.createPaymentUrl({ amountVnd: 1000 })).rejects.toThrow(BadRequestException);
     const wrapped = await controller.createUrl();
     expect(wrapped.success).toBe(true);
     expect(wrapped.data.amountVnd).toBe(49000);

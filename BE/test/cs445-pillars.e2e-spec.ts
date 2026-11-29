@@ -194,21 +194,22 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
     expect(playlistsAfter.body.data).toHaveLength(5);
   });
 
-  it('Pillar 3 (Auth & RBAC): handles register, login, mock-google, /me guards (401/200), and ADMIN RBAC on media upload (403/201)', async () => {
+  it('Pillar 3 (Auth & RBAC): handles password login, mock-google, /me guards (401/200), and ADMIN RBAC on media upload (403/201)', async () => {
     await request(app.getHttpServer()).get('/api/v1/auth/me').expect(401);
     await request(app.getHttpServer()).get('/api/v1/users/me').expect(401);
 
-    const regRes = await request(app.getHttpServer())
-      .post('/api/v1/auth/register')
-      .send({
+    const account = {
         email: 'nguyenvana@dtu.edu.vn',
         password: 'password123',
         fullName: 'Nguyễn Văn A',
-      })
-      .expect(201);
-    expect(regRes.body.success).toBe(true);
-    expect(regRes.body.data.user.role).toBe('USER');
-    const userToken = regRes.body.data.accessToken as string;
+      };
+    await database.createUser({
+      email: account.email, fullName: account.fullName,
+      passwordHash: await passwordService.hash(account.password),
+    });
+    const session = await request(app.getHttpServer()).post('/api/v1/auth/login')
+      .send({ email: account.email, password: account.password }).expect(200);
+    const userToken = session.body.data.accessToken as string;
 
     const loginRes = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -304,15 +305,18 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
   });
 
   it('Pillar 5 (VNPay Billing & Notifications): verifies HMAC-SHA512 IPN, raw responses (00/02/97), VIP upgrade, and invoice email idempotency', async () => {
-    const regRes = await request(app.getHttpServer())
-      .post('/api/v1/auth/register')
-      .send({
+    const account = {
         email: 'vip.listener@dtu.edu.vn',
         password: 'password123',
         fullName: 'VIP Listener',
-      })
-      .expect(201);
-    const userToken = regRes.body.data.accessToken as string;
+      };
+    await database.createUser({
+      email: account.email, fullName: account.fullName,
+      passwordHash: await passwordService.hash(account.password),
+    });
+    const session = await request(app.getHttpServer()).post('/api/v1/auth/login')
+      .send({ email: account.email, password: account.password }).expect(200);
+    const userToken = session.body.data.accessToken as string;
 
     const createRes = await request(app.getHttpServer())
       .post('/api/v1/payments/vnpay/create-url')

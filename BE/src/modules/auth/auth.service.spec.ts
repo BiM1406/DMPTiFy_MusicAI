@@ -1,7 +1,5 @@
 import 'reflect-metadata';
 import {
-  BadRequestException,
-  ConflictException,
   ForbiddenException,
   UnauthorizedException,
   type ExecutionContext,
@@ -20,6 +18,7 @@ import { AuthService } from './auth.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { RolesGuard } from './guards/roles.guard.js';
 import { JwtTokenService } from './jwt.service.js';
+import { PasswordService } from './password.service.js';
 
 function createHttpExecutionContext(
   request: { headers?: Record<string, string>; user?: unknown },
@@ -45,6 +44,12 @@ describe('AuthService, JwtTokenService & Guards', () => {
   let database: DatabaseService;
   let reflector: Reflector;
 
+  async function createPasswordAccount(input: { email: string; password: string; fullName: string }) {
+    const passwordHash = await new PasswordService().hash(input.password);
+    await database.createUser({ email: input.email, fullName: input.fullName, passwordHash });
+    return authService.login(input);
+  }
+
   beforeEach(async () => {
     process.env.DB_MODE = 'memory';
     process.env.NODE_ENV = 'test';
@@ -57,6 +62,7 @@ describe('AuthService, JwtTokenService & Guards', () => {
         AppConfigService.fromRawEnv({
           DB_MODE: 'memory',
           NODE_ENV: 'test',
+          GOOGLE_CLIENT_ID: 'test-client',
           JWT_SECRET: 'vitest-jwt-secret-key-2026',
           JWT_EXPIRES_IN_SECONDS: '3600',
         }),
@@ -79,49 +85,14 @@ describe('AuthService, JwtTokenService & Guards', () => {
     vi.restoreAllMocks();
   });
 
-  it('registers, logs in, and prevents duplicate email registration', async () => {
-    const reg = await authService.register({
-      email: 'NewUser@DTU.EDU.VN',
-      password: 'password123',
-      fullName: 'Nguyễn Văn A',
-    });
-
-    expect(reg.accessToken.split('.')).toHaveLength(3);
-    expect(reg.user.email).toBe('newuser@dtu.edu.vn');
-    expect(reg.user.fullName).toBe('Nguyễn Văn A');
-    expect(reg.user.planTier).toBe('FREE');
-    expect(reg.user.role).toBe('USER');
-
-    await expect(
-      authService.register({
-        email: 'newuser@dtu.edu.vn',
-        password: 'password123',
-        fullName: 'Duplicate',
-      }),
-    ).rejects.toThrow(ConflictException);
-
-    await expect(
-      authService.register({
-        email: 'bad-email',
-        password: '123',
-        fullName: '',
-      }),
-    ).rejects.toThrow(BadRequestException);
-
-    const loginRes = await authService.login({
-      email: 'newuser@dtu.edu.vn',
-      password: 'password123',
-    });
-    expect(loginRes.user.id).toBe(reg.user.id);
-
-    await expect(
-      authService.login({
-        email: 'newuser@dtu.edu.vn',
-        password: 'wrong-password',
-      }),
-    ).rejects.toThrow(UnauthorizedException);
+  it('logs in to an existing password account and rejects wrong credentials', async () => {
+    const account = await createPasswordAccount({ email: 'newuser@dtu.edu.vn', password: 'password123', fullName: 'Listener' });
+    expect(account.user.email).toBe('newuser@dtu.edu.vn');
+    expect(account.accessToken.split('.')).toHaveLength(3);
+    await expect(authService.login({
+      email: 'newuser@dtu.edu.vn', password: 'wrong-password',
+    })).rejects.toThrow(UnauthorizedException);
   });
-
   it('supports deterministic sandbox Google login and links existing email users', async () => {
     const first = await authService.googleLogin({
       idToken: 'mock-google:google.listener@dtu.edu.vn:Nguyễn Văn B',
@@ -136,7 +107,7 @@ describe('AuthService, JwtTokenService & Guards', () => {
     expect(second.user.id).toBe(first.user.id);
 
     // Link Google login to an existing password user by email
-    const passwordUser = await authService.register({
+    const passwordUser = await createPasswordAccount({
       email: 'linkme@dtu.edu.vn',
       password: 'secret-password',
       fullName: 'Link Account',
@@ -152,6 +123,7 @@ describe('AuthService, JwtTokenService & Guards', () => {
       ok: true,
       json: async () => ({
         sub: 'google-sub-999',
+        aud: 'test-client',
         email: 'real.google@gmail.com',
         email_verified: 'true',
         name: 'Real Listener',
@@ -200,7 +172,7 @@ describe('AuthService, JwtTokenService & Guards', () => {
   });
 
   it('reflects VIP upgrade immediately in JwtAuthGuard & UsersService and enforces RolesGuard', async () => {
-    const { accessToken, user } = await authService.register({
+    const { accessToken, user } = await createPasswordAccount({
       email: 'vip-check@dtu.edu.vn',
       password: 'password123',
       fullName: 'VIP Listener',

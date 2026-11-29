@@ -1,75 +1,88 @@
-/* Hallmark · modern-minimal · ink-emerald */
-
 :root {
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --player-height: calc(132px + env(safe-area-inset-bottom, 0px));
+  --font-sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
+  --radius-xs: 6px; --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px;
+  --radius-card: 18px; --radius-xl: 20px; --radius-panel: 24px;
+  --radius-modal: 28px; --radius-pill: 999px;
+  --layout-padding: clamp(6px, 1vw, 16px);
+  --layout-gap: clamp(8px, .9vw, 12px);
+  --shell-gap: var(--layout-gap);
+  --sidebar-width: clamp(13.75rem, 17vw, 15rem);
+  --right-panel-width: clamp(19rem, 25vw, 24rem);
+  --header-height: 60px;
+  --player-height: 132px;
+  --z-content: 1; --z-header: 3; --z-player: 4; --z-scrim: 5; --z-drawer: 6;
+  --z-modal: 7; --z-popover: 8; --z-tooltip: 9; --z-toast: 10;
+  --motion-hover: 160ms; --motion-theme: 280ms;
 
-  /* Light Mode — Ink Ramp */
-  --surface-canvas: #f8fafc;
-  --surface-chrome: #ffffff;
-  --surface-topbar: rgba(255, 255, 255, 0.95);
-  --surface-card: #ffffff;
-  --surface-card-hover: #f8fafc;
-  --surface-card-active: #ecfdf5;
-  --surface-raised: #f1f5f9;
-  --surface-overlay: #ffffff;
-  --border-hairline: #e2e8f0;
-  --border-accent-hover: rgba(16, 185, 129, 0.55);
-  --focus-ring: #047857;
-  --range-track: #94a3b8;
-  --range-fill: #10b981;
-  --scrollbar-thumb: #64748b;
-  --scrollbar-thumb-hover: #475569;
-  --feed-scrollbar: rgba(148, 163, 184, 0.35);
+  --background-primary: #f4f7f5;
+  --background-secondary: #dae7df;
+  --glass-solid: #f7faf8;
+  --text-primary: #152c29;
+  --text-secondary: #375450;
+  --text-muted: #526962;
+  --accent-color: #096b55;
+  --glass-opacity: 93%;
+  --glass-line: 16%;
+  --glass-highlight: rgb(255 255 255 / .8);
+  --glass-shadow: 0 8px 24px rgb(24 51 44 / .08);
+  --glass-blur: 14px;
+  --glass-saturation: 120%;
+  --glass-blur-floating: 22px;
+  --ambient-strength: 15%;
+  --range-track: #98aaa4;
 }
-
-@media (min-width: 640px) {
-  :root {
-    --player-height: calc(88px + env(safe-area-inset-bottom, 0px));
-  }
+:root.dark {
+  --background-primary: #10181e;
+  --background-secondary: #1b272d;
+  --glass-solid: #1b282e;
+  --text-primary: #f0f6f4;
+  --text-secondary: #c0d0cb;
+  --text-muted: #a0b3ad;
+  --accent-color: #74ddba;
+  --glass-highlight: rgb(241 255 250 / .13);
+  --glass-line: 12%;
+  --glass-shadow: 0 10px 30px rgb(2 8 10 / .26);
+  --ambient-strength: 10%;
+  --range-track: #61726e;
 }
-
-.dark {
-  /* Dark Mode — Ink Depth: Chrome (#07080d) < Canvas (#0b0d14) < Card (#11141c) */
-  --surface-canvas: #0b0d14;
-  --surface-chrome: #07080d;
-  --surface-topbar: rgba(11, 13, 20, 0.95);
-  --surface-card: #11141c;
-  --surface-card-hover: #171b26;
-  --surface-card-active: rgba(16, 185, 129, 0.12);
-  --surface-raised: #1a1e28;
-  --surface-overlay: #11141c;
-  --border-hairline: rgba(238, 240, 245, 0.08);
-  --border-accent-hover: rgba(16, 185, 129, 0.45);
-  --focus-ring: #10b981;
-  --range-track: #64748b;
-  --range-fill: #10b981;
-  --scrollbar-thumb: #64748b;
-  --scrollbar-thumb-hover: #94a3b8;
-  --feed-scrollbar: rgba(255, 255, 255, 0.16);
+:root.liquid-glass {
+  --background-secondary: #263c43;
+  --background-primary: #102025;
+  --glass-opacity: 76%;
+  --glass-line: 21%;
+  --glass-highlight: rgb(236 255 250 / .26);
+  --glass-saturation: 135%;
+  --glass-blur: 18px;
+  --glass-blur-floating: 26px;
+  --ambient-strength: 30%;
 }
-
-.liquid-glass {
-  /* Liquid Glass Mode — Translucent Refraction & Specular Depth */
-  --bg-glass-base: #07090e;
-  --bg-glass-mesh-1: rgba(16, 185, 129, 0.12);
-  --bg-glass-mesh-2: rgba(16, 185, 129, 0.05);
-  --surface-canvas: rgba(11, 13, 20, 0.75);
-  --surface-chrome: rgba(15, 23, 42, 0.55);
-  --surface-topbar: rgba(15, 23, 42, 0.65);
-  --surface-card: rgba(255, 255, 255, 0.06);
-  --surface-card-hover: rgba(255, 255, 255, 0.11);
-  --surface-card-active: rgba(16, 185, 129, 0.2);
-  --surface-raised: rgba(255, 255, 255, 0.08);
-  --surface-overlay: rgba(15, 23, 42, 0.88);
-  --border-hairline: rgba(255, 255, 255, 0.16);
-  --border-accent-hover: rgba(52, 211, 153, 0.7);
-  --focus-ring: #34d399;
-  --range-track: rgba(255, 255, 255, 0.25);
-  --range-fill: #10b981;
-  --scrollbar-thumb: rgba(255, 255, 255, 0.25);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.4);
-  --feed-scrollbar: rgba(255, 255, 255, 0.2);
-  --glass-blur: blur(20px) saturate(190%);
-  --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.45);
+:root {
+  --glass-bg: color-mix(in srgb, var(--glass-solid) var(--glass-opacity), transparent);
+  --glass-bg-hover: color-mix(in srgb, var(--accent-color) 9%, var(--glass-solid));
+  --glass-bg-active: color-mix(in srgb, var(--accent-color) 15%, var(--glass-solid));
+  --glass-border: color-mix(in srgb, var(--text-primary) var(--glass-line), transparent);
+  --glass-reflection: linear-gradient(132deg, color-mix(in srgb, var(--glass-highlight) 42%, transparent), transparent 32%);
+  --surface-canvas: var(--background-primary);
+  --surface-chrome: var(--glass-solid);
+  --surface-topbar: var(--glass-bg);
+  --surface-card: color-mix(in srgb, var(--glass-solid) 82%, transparent);
+  --surface-card-active: var(--glass-bg-active);
+  --surface-card-hover: var(--glass-bg-hover);
+  --surface-raised: color-mix(in srgb, var(--text-primary) 5%, var(--glass-solid));
+  --surface-overlay: var(--glass-solid);
+  --border-hairline: var(--glass-border);
+  --border-accent-hover: var(--accent-color);
+  --focus-ring: var(--accent-color);
+  --range-fill: var(--accent-color);
+  --scrollbar-thumb: var(--text-muted);
+  --scrollbar-thumb-hover: var(--text-secondary);
+  --feed-scrollbar: color-mix(in srgb, var(--text-muted) 40%, transparent);
+}
+@media (min-width: 640px) { :root { --player-height: 84px; } }
+@property --album-tint {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #598f87;
 }

@@ -68,7 +68,7 @@ function parseDotEnvFile(filePath: string): Record<string, string> {
   return parsed;
 }
 
-function loadMergedProcessEnv(): NodeJS.ProcessEnv {
+export function loadMergedProcessEnv(): NodeJS.ProcessEnv {
   const candidates = [
     resolve(process.cwd(), '.env'),
     resolve(process.cwd(), 'BE', '.env'),
@@ -163,7 +163,7 @@ export function loadAndValidateEnv(rawEnv?: NodeJS.ProcessEnv): ValidatedEnv {
     (env.DATABASE_URL ?? DEFAULT_DATABASE_URL).trim(),
   );
 
-  const rawDbMode = (env.DB_MODE ?? 'auto').trim();
+  const rawDbMode = (env.DB_MODE ?? (nodeEnv === 'production' ? 'mysql' : 'auto')).trim();
   if (rawDbMode !== 'auto' && rawDbMode !== 'mysql' && rawDbMode !== 'memory') {
     throw new Error(
       `Invalid DB_MODE: expected auto | mysql | memory, received "${rawDbMode}"`,
