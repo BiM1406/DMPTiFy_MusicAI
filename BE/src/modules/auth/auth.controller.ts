@@ -6,8 +6,11 @@ import {
   HttpStatus,
   Inject,
   Post,
+  Res,
   UnauthorizedException,
 } from '@nestjs/common';
+import type { CookieOptions, Response } from 'express';
+import { AppConfigService } from '../../config/env.config.js';
 import { ok } from '../../common/api-response.js';
 import { CurrentUser, Public } from '../../common/decorators/auth.decorators.js';
 import { RateLimit } from '../../common/decorators/rate-limit.decorator.js';
@@ -18,13 +21,25 @@ import {
   type LoginInput,
 } from './auth.service.js';
 import { OtpService } from './otp.service.js';
+import { SESSION_COOKIE } from './session-cookie.js';
 
 @Controller('v1/auth')
 export class AuthController {
   constructor(
     @Inject(AuthService) private readonly authService: AuthService,
     @Inject(OtpService) private readonly otp: OtpService,
+    @Inject(AppConfigService) private readonly config: AppConfigService,
   ) {}
+
+  private cookieOptions(remember = false): CookieOptions {
+    return {
+      httpOnly: true,
+      secure: this.config.nodeEnv === 'production',
+      sameSite: 'lax',
+      path: '/api',
+      ...(remember ? { maxAge: this.config.jwtExpiresInSeconds * 1000 } : {}),
+    };
+  }
 
   @Public()
   @RateLimit({ limit: 10, windowMs: 60_000 })
@@ -72,8 +87,9 @@ export class AuthController {
   @RateLimit({ limit: 25, windowMs: 60_000 })
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  async login(@Body() body: LoginInput) {
+  async login(@Body() body: LoginInput, @Res({ passthrough: true }) response: Response) {
     const result = await this.authService.login(body);
+    response.cookie(SESSION_COOKIE, result.accessToken, this.cookieOptions(body?.rememberMe !== false));
     return ok(result);
   }
 
@@ -81,9 +97,18 @@ export class AuthController {
   @RateLimit({ limit: 25, windowMs: 60_000 })
   @Post('google')
   @HttpCode(HttpStatus.OK)
-  async googleLogin(@Body() body: GoogleLoginInput) {
+  async googleLogin(@Body() body: GoogleLoginInput, @Res({ passthrough: true }) response: Response) {
     const result = await this.authService.googleLogin(body);
+    response.cookie(SESSION_COOKIE, result.accessToken, this.cookieOptions(true));
     return ok(result);
+  }
+
+  @Post('logout')
+  @HttpCode(HttpStatus.OK)
+  async logout(@CurrentUser() user: AuthenticatedUser, @Res({ passthrough: true }) response: Response) {
+    await this.authService.logout(user.id);
+    response.clearCookie(SESSION_COOKIE, this.cookieOptions());
+    return ok({ revoked: true });
   }
 
   @Get('me')

@@ -142,7 +142,7 @@ export function AuthPortal({ mode }: { mode: Mode }) {
           setFailure({ code: response.code, message: response.statusCode === 401 ? 'Email hoặc mật khẩu không đúng.' : response.error });
           return;
         }
-        acceptSession(response.data.accessToken, response.data.user, remember);
+        acceptSession(response.data.user);
         router.replace(returnTo);
         return;
       }
@@ -198,7 +198,7 @@ export function AuthPortal({ mode }: { mode: Mode }) {
       callback: ({ credential }) => void run('google', async () => {
         const response = await loginWithGoogleToken(credential);
         if (!response.ok) { setFailure({ message: 'Đăng nhập Google chưa thành công. Vui lòng thử lại hoặc dùng email.' }); return; }
-        acceptSession(response.data.accessToken, response.data.user, false);
+        acceptSession(response.data.user);
         router.replace(returnTo);
       }),
     });

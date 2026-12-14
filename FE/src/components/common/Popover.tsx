@@ -20,12 +20,7 @@ export function Popover({ label, trigger, children, className, panelClassName = 
   const anchor = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const close = useCallback(() => {
-    const element = panel.current;
-    if (element?.contains(element.ownerDocument.activeElement)) anchor.current?.focus({ preventScroll: true });
-    element?.hidePopover?.();
-    setOpen(false);
-  }, []);
+  const close = useCallback(() => setOpen(false), []);
 
   useLayoutEffect(() => {
     const button = anchor.current;
@@ -58,6 +53,16 @@ export function Popover({ label, trigger, children, className, panelClassName = 
       win.removeEventListener('scroll', position, true);
     };
   }, [close, open, side]);
+
+  useLayoutEffect(() => {
+    const element = panel.current;
+    const button = anchor.current;
+    if (!open || !element) return;
+    return () => {
+      if (element.contains(element.ownerDocument.activeElement)) button?.focus({ preventScroll: true });
+      if (element.hidePopover && element.matches(':popover-open')) element.hidePopover();
+    };
+  }, [open]);
 
   useEffect(() => {
     const element = panel.current;

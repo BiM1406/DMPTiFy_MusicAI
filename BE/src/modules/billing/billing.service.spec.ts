@@ -16,6 +16,9 @@ import { BillingModule } from './billing.module.js';
 import { BillingService } from './billing.service.js';
 import { VnpaySigner } from './vnpay.signer.js';
 
+import { INITIAL_USER } from '../../database/seed-data.js';
+import { toAuthenticatedUser } from '../auth/auth.mapper.js';
+const testAccount = toAuthenticatedUser(INITIAL_USER);
 describe('BillingService', () => {
   const secret = 'UNIT_TEST_VNPAY_SECRET';
 
@@ -84,6 +87,7 @@ describe('BillingService', () => {
       vnpayUrl: 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html',
       vnpayReturnUrl: 'http://localhost:3001/api/v1/payments/vnpay/return',
       resendApiKey: '',
+      nodeEnv: 'test',
       resendFromEmail: 'DMPTiFy <no-reply@dmptify.local>',
     } as AppConfigService;
 
@@ -115,11 +119,11 @@ describe('BillingService', () => {
   it('creates signed VNPay payment URL with default 49000 VND and validates positive amount', async () => {
     const { service, controller, signer } = await createTestingModule();
 
-    await expect(service.createPaymentUrl({ amountVnd: 0 })).rejects.toThrow(BadRequestException);
-    await expect(service.createPaymentUrl({ amountVnd: -5000 })).rejects.toThrow(BadRequestException);
+    await expect(service.createPaymentUrl({ amountVnd: 0 }, DEMO_USER_ID)).rejects.toThrow(BadRequestException);
+    await expect(service.createPaymentUrl({ amountVnd: -5000 }, DEMO_USER_ID)).rejects.toThrow(BadRequestException);
 
-    await expect(service.createPaymentUrl({ amountVnd: 1000 })).rejects.toThrow(BadRequestException);
-    const wrapped = await controller.createUrl();
+    await expect(service.createPaymentUrl({ amountVnd: 1000 }, DEMO_USER_ID)).rejects.toThrow(BadRequestException);
+    const wrapped = await controller.createUrl({}, testAccount);
     expect(wrapped.success).toBe(true);
     expect(wrapped.data.amountVnd).toBe(49000);
     expect(wrapped.data.provider).toBe('vnpay');
@@ -134,7 +138,7 @@ describe('BillingService', () => {
 
   it('enforces VNPay IPN codes 97, 01, 04, 02, 00 (RAW JSON) and sends VIP invoice email', async () => {
     const { service, controller, signer, notifications } = await createTestingModule();
-    const created = await service.createPaymentUrl({ amountVnd: 49000 });
+    const created = await service.createPaymentUrl({ amountVnd: 49000 }, DEMO_USER_ID);
 
     const signIpn = (overrides: Record<string, string>) => {
       const signed = signer.createSignedUrl(
@@ -142,6 +146,8 @@ describe('BillingService', () => {
         {
           vnp_TxnRef: created.txnRef,
           vnp_Amount: '4900000',
+          vnp_TmnCode: 'DMPTIFY_TEST',
+          vnp_TransactionStatus: '00',
           vnp_ResponseCode: '00',
           vnp_TransactionNo: '14123456',
           ...overrides,
@@ -155,6 +161,8 @@ describe('BillingService', () => {
     const badHash = await controller.handleIpn({
       vnp_TxnRef: created.txnRef,
       vnp_Amount: '4900000',
+      vnp_TmnCode: 'DMPTIFY_TEST',
+      vnp_TransactionStatus: '00',
       vnp_ResponseCode: '00',
       vnp_SecureHash: '0'.repeat(128),
     });
@@ -190,13 +198,15 @@ describe('BillingService', () => {
 
   it('marks transaction FAILED when vnp_ResponseCode is non-00 without sending VIP invoice email', async () => {
     const { service, signer, notifications, mockDatabase } = await createTestingModule();
-    const created = await service.createPaymentUrl({ amountVnd: 49000 });
+    const created = await service.createPaymentUrl({ amountVnd: 49000 }, DEMO_USER_ID);
 
     const signed = signer.createSignedUrl(
       'http://localhost/ipn',
       {
         vnp_TxnRef: created.txnRef,
         vnp_Amount: '4900000',
+        vnp_TmnCode: 'DMPTIFY_TEST',
+        vnp_TransactionStatus: '00',
         vnp_ResponseCode: '24',
         vnp_TransactionNo: '0',
       },
@@ -220,7 +230,9 @@ describe('BillingService', () => {
     process.env.DB_MODE = 'memory';
     const moduleRef = await Test.createTestingModule({
       imports: [AppConfigModule, DatabaseModule, BillingModule],
-    }).compile();
+    }).overrideProvider(AppConfigService).useValue(AppConfigService.fromRawEnv({
+      NODE_ENV: 'test', DB_MODE: 'memory', VNPAY_TMN_CODE: 'DMPTIFY_TEST', VNPAY_HASH_SECRET: secret,
+    })).compile();
 
     try {
       const db = moduleRef.get(DatabaseService);
@@ -230,7 +242,7 @@ describe('BillingService', () => {
       const config = moduleRef.get(AppConfigService);
       const notifications = moduleRef.get(NotificationsService);
 
-      const created = await controller.createUrl({ amountVnd: 49000 });
+      const created = await controller.createUrl({ amountVnd: 49000 }, testAccount);
       expect(created.success).toBe(true);
       expect(created.data.txnRef).toBeTruthy();
 
@@ -239,6 +251,8 @@ describe('BillingService', () => {
         {
           vnp_TxnRef: created.data.txnRef,
           vnp_Amount: '4900000',
+          vnp_TmnCode: 'DMPTIFY_TEST',
+          vnp_TransactionStatus: '00',
           vnp_ResponseCode: '00',
           vnp_TransactionNo: '998877',
         },

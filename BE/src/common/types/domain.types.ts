@@ -64,6 +64,7 @@ export interface PlaylistDto {
   mood?: MoodType;
   isAiGenerated: boolean;
   isPublic: boolean;
+  revision?: number;
 }
 
 export interface AiChatLogRecord {

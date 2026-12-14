@@ -2,7 +2,7 @@ import { HttpException, Inject, Injectable } from '@nestjs/common';
 import { Prisma, type AuthOtpChallenge, type OtpPurpose } from '@prisma/client';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DatabaseService } from '../../database/database.service.js';
-import { loadMergedProcessEnv } from '../../config/env.config.js';
+import { AppConfigService } from '../../config/env.config.js';
 import { AuthMailService } from './auth-mail.service.js';
 import { PasswordService } from './password.service.js';
 
@@ -11,11 +11,6 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function authError(status: number, code: string, message: string) {
   return new HttpException({ code, message }, status);
-}
-
-function numberSetting(raw: string | undefined, fallback: number, min: number, max: number) {
-  const value = Number(raw);
-  return Number.isInteger(value) && value >= min && value <= max ? value : fallback;
 }
 
 function emailAddress(input: unknown) {
@@ -35,24 +30,23 @@ function newPassword(input: unknown) {
 
 @Injectable()
 export class OtpService {
-  private readonly env = loadMergedProcessEnv();
-  private readonly expires = numberSetting(this.env.OTP_EXPIRES_SECONDS, 300, 60, 900);
-  private readonly cooldown = numberSetting(this.env.OTP_RESEND_COOLDOWN_SECONDS, 60, 60, 900);
-  private readonly maxAttempts = numberSetting(this.env.OTP_MAX_ATTEMPTS, 5, 1, 10);
-  private readonly maxSends = numberSetting(this.env.OTP_MAX_SENDS_PER_HOUR, 5, 1, 10);
-
   constructor(
     @Inject(DatabaseService) private readonly database: DatabaseService,
     @Inject(PasswordService) private readonly passwords: PasswordService,
     @Inject(AuthMailService) private readonly mail: AuthMailService,
+    @Inject(AppConfigService) private readonly config: AppConfigService,
   ) {}
 
-  private digest(id: string, purpose: OtpPurpose, otp: string) {
-    const secret = this.env.OTP_SECRET;
-    if (!secret || secret.length < 32) {
-      throw authError(503, 'OTP_UNAVAILABLE', 'Dịch vụ xác thực email chưa được cấu hình.');
+  private get settings() {
+    const settings = this.config.otp;
+    if (!settings) {
+      throw authError(503, 'OTP_UNAVAILABLE', 'D?ch v? x?c th?c email ch?a ???c c?u h?nh.');
     }
-    return createHmac('sha256', secret).update(JSON.stringify([id, purpose, otp])).digest();
+    return settings;
+  }
+
+  private digest(id: string, purpose: OtpPurpose, otp: string) {
+    return createHmac('sha256', this.settings.secret).update(JSON.stringify([id, purpose, otp])).digest();
   }
 
   private async transaction<T>(action: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
@@ -101,24 +95,24 @@ export class OtpService {
       const key = { email_purpose: { email, purpose } };
       const previous = await tx.authOtpChallenge.findUnique({ where: key });
       if (previousId && (previous?.id !== previousId || previous.consumedAt)) throw this.invalid();
-      const user = await tx.user.findUnique({ where: { email } });
-      if (purpose === 'REGISTER' && user) {
-        throw authError(409, 'EMAIL_ALREADY_EXISTS', 'Email đã có tài khoản. Hãy đăng nhập.');
-      }
+      const user = await tx.user.findUnique({
+        where: { email },
+        select: { id: true, status: true, passwordHash: true, sessionVersion: true },
+      });
       const withinHour = previous && now.getTime() - previous.windowStart.getTime() < hour;
-      if (previous && (now.getTime() - previous.sentAt.getTime() < this.cooldown * 1000 ||
-          (withinHour && previous.sends >= this.maxSends))) {
+      if (previous && (now.getTime() - previous.sentAt.getTime() < this.settings.cooldown * 1000 ||
+          (withinHour && previous.sends >= this.settings.maxSends))) {
         throw authError(429, 'OTP_RATE_LIMIT', 'Vui lòng chờ trước khi yêu cầu mã khác.');
       }
       const eligible = user?.status === 'ACTIVE' && !!user.passwordHash;
       const payload = {
-        id, email, purpose, digest, expiresAt: new Date(now.getTime() + this.expires * 1000),
+        id, email, purpose, digest, expiresAt: new Date(now.getTime() + this.settings.expires * 1000),
         sentAt: now, windowStart: withinHour ? previous.windowStart : now,
         sends: withinHour ? previous.sends + 1 : 1, attempts: 0, consumedAt: null,
         userId: purpose === 'RESET_PASSWORD' && eligible ? user.id : null,
         sessionVersion: purpose === 'RESET_PASSWORD' && eligible ? user.sessionVersion : null,
-        fullName: pending?.fullName ?? previous?.fullName ?? null,
-        passwordHash: pending?.passwordHash ?? previous?.passwordHash ?? null,
+        fullName: purpose === 'REGISTER' && !user ? pending?.fullName ?? previous?.fullName ?? null : null,
+        passwordHash: purpose === 'REGISTER' && !user ? pending?.passwordHash ?? previous?.passwordHash ?? null : null,
       };
       await tx.authOtpChallenge.deleteMany({ where: {
         expiresAt: { lt: new Date(now.getTime() - 24 * hour) }, NOT: { email, purpose },
@@ -128,12 +122,12 @@ export class OtpService {
 
     if (purpose === 'REGISTER') {
       let deliveryFailed = false;
-      try { await this.mail.sendOtp(email, otp, purpose, this.expires); }
+      try { await this.mail.sendOtp(email, otp, purpose, this.settings.expires); }
       catch { deliveryFailed = true; }
       if (deliveryFailed) return { ...this.describe(row), deliveryFailed: true };
     } else if (row.userId) {
       // The response is the same for eligible, unknown and Google-only addresses.
-      void this.mail.sendOtp(email, otp, purpose, this.expires).catch(() => undefined);
+      void this.mail.sendOtp(email, otp, purpose, this.settings.expires).catch(() => undefined);
     }
     return this.describe(row);
   }
@@ -141,7 +135,7 @@ export class OtpService {
   private describe(row: AuthOtpChallenge) {
     return {
       challengeId: row.id, emailMasked: row.email.replace(/^(.).*@/, '$1***@'),
-      expiresAt: row.expiresAt.getTime(), resendAt: row.sentAt.getTime() + this.cooldown * 1000,
+      expiresAt: row.expiresAt.getTime(), resendAt: row.sentAt.getTime() + this.settings.cooldown * 1000,
       serverTime: Date.now(), deliveryFailed: false,
     };
   }
@@ -165,7 +159,7 @@ export class OtpService {
       const now = new Date();
       if (!row || row.purpose !== purpose || row.consumedAt) return 'invalid';
       if (row.expiresAt <= now) return 'expired';
-      if (row.attempts >= this.maxAttempts) return 'locked';
+      if (row.attempts >= this.settings.maxAttempts) return 'locked';
       if (!timingSafeEqual(Buffer.from(row.digest, 'hex'), supplied)) {
         await tx.authOtpChallenge.update({ where: { id }, data: { attempts: { increment: 1 } } });
         return 'invalid';

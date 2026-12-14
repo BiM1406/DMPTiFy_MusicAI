@@ -1,26 +1,25 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import nodemailer from 'nodemailer';
 import type { OtpPurpose } from '@prisma/client';
-import { loadMergedProcessEnv } from '../../config/env.config.js';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { AppConfigService } from '../../config/env.config.js';
 
 @Injectable()
 export class AuthMailService {
-  private readonly env = loadMergedProcessEnv();
   private readonly logger = new Logger(AuthMailService.name);
-  private readonly transport = nodemailer.createTransport({
-    host: this.env.SMTP_HOST || 'smtp.gmail.com',
-    port: Number(this.env.SMTP_PORT || 587),
-    secure: this.env.SMTP_SECURE === 'true',
-    requireTLS: this.env.SMTP_SECURE !== 'true',
-    auth: { user: this.env.SMTP_USER || '', pass: this.env.SMTP_PASS || '' },
-    connectionTimeout: 5000,
-    greetingTimeout: 5000,
-    socketTimeout: 8000,
-  });
+  private readonly transport;
+
+  constructor(@Inject(AppConfigService) private readonly config: AppConfigService) {
+    const { host, port, secure, user, pass } = config.smtp;
+    this.transport = nodemailer.createTransport({
+      host, port, secure, requireTLS: !secure, auth: { user, pass },
+      connectionTimeout: 5000,
+      greetingTimeout: 5000,
+      socketTimeout: 8000,
+    });
+  }
 
   assertConfigured() {
-    if (!this.env.SMTP_USER || !this.env.SMTP_PASS) {
+    if (!this.config.smtp.enabled) {
       throw new ServiceUnavailableException({ code: 'SMTP_UNAVAILABLE', message: 'Dịch vụ gửi email chưa được cấu hình.' });
     }
   }
@@ -40,7 +39,7 @@ export class AuthMailService {
     this.assertConfigured();
     try {
       await this.transport.sendMail({
-        from: { name: this.env.SMTP_FROM_NAME || 'DMPTiFy', address: this.env.SMTP_FROM_EMAIL || this.env.SMTP_USER! },
+        from: { name: this.config.smtp.fromName, address: this.config.smtp.fromEmail },
         to, subject: `${subject} · DMPTiFy`, text: `DMPTiFy\n\n${text}`,
         html: `<div lang="vi" style="font:16px system-ui;color:#102a25"><h1 style="color:#096b55">DMPTiFy</h1><h2>${subject}</h2>${html}</div>`,
       });

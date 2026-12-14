@@ -7,8 +7,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { AppConfigService } from '../src/config/env.config.js';
 import { AuthMailService } from '../src/modules/auth/auth-mail.service.js';
+import { isolatedMysqlUrl } from './isolated-mysql.js';
 
-const databaseUrl = process.env.AUTH_TEST_DATABASE_URL;
+const databaseUrl = isolatedMysqlUrl();
 describe.skipIf(!databaseUrl)('Auth portal API with isolated MySQL', () => {
   const codes: string[] = [];
   const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
@@ -18,7 +19,7 @@ describe.skipIf(!databaseUrl)('Auth portal API with isolated MySQL', () => {
     vi.stubEnv('OTP_SECRET', randomBytes(32).toString('hex'));
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(AppConfigService)
-      .useValue(AppConfigService.fromRawEnv({ NODE_ENV: 'test', DB_MODE: 'mysql', DATABASE_URL: databaseUrl }))
+      .useValue(AppConfigService.fromRawEnv({ NODE_ENV: 'test', DB_MODE: 'mysql', DATABASE_URL: databaseUrl, OTP_SECRET: process.env.OTP_SECRET }))
       .overrideProvider(AuthMailService)
       .useValue({
         assertConfigured: () => undefined,
@@ -48,6 +49,8 @@ describe.skipIf(!databaseUrl)('Auth portal API with isolated MySQL', () => {
     expect(pending.body.error.code).toBe('EMAIL_NOT_VERIFIED');
     await post('resend-otp', { challengeId }).expect(429);
     const otp = codes[0];
+    const wrong = otp === '000000' ? '111111' : '000000';
+    await post('verify-email', { challengeId, otp: wrong }).expect(400);
     const confirmations = await Promise.all([
       post('verify-email', { challengeId, otp }), post('verify-email', { challengeId, otp }),
     ]);
@@ -63,5 +66,27 @@ describe.skipIf(!databaseUrl)('Auth portal API with isolated MySQL', () => {
       .set('Authorization', 'Bearer ' + old.body.data.accessToken).expect(401);
     await post('login', { email, password }).expect(401);
     await post('login', { email, password: newPassword }).expect(200);
+  });
+
+  it('expires challenges and issues a new challenge after the resend cooldown', async () => {
+    const email = `otp-resend-${randomBytes(6).toString('hex')}@example.test`;
+    const post = (path: string, body: Record<string, unknown>) =>
+      request(app.getHttpServer()).post('/api/v1/auth/' + path).send(body);
+    const start = await post('register', {
+      email, fullName: 'Resend test', password: 'a distinctive test password', acceptTerms: true,
+    }).expect(201);
+    const challengeId = start.body.data.challengeId as string;
+    const first = codes.at(-1);
+    await prisma.authOtpChallenge.update({
+      where: { id: challengeId },
+      data: { sentAt: new Date(Date.now() - 61_000), expiresAt: new Date(Date.now() - 1000) },
+    });
+    const expired = await post('verify-email', { challengeId, otp: first }).expect(400);
+    expect(expired.body.error.code).toBe('OTP_EXPIRED');
+    const resend = await post('resend-otp', { challengeId }).expect(201);
+    const latest = resend.body.data.challengeId as string;
+    expect(latest).not.toBe(challengeId);
+    await post('verify-email', { challengeId, otp: first }).expect(400);
+    await post('verify-email', { challengeId: latest, otp: codes.at(-1) }).expect(201);
   });
 });

@@ -1,6 +1,6 @@
-import { BadRequestException, Inject, Injectable, Optional } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import {
-  DEMO_USER_ID,
   type AiChatLogRecord,
   type MoodType,
   type PlaylistDto,
@@ -23,6 +23,7 @@ const VPOP_MOOD_QUERY: Record<MoodType, string> = {
 export interface AiChatRequestDto {
   message: string;
   createPlaylist?: boolean;
+  conversationId?: string;
 }
 
 export interface AiChatResponseDto {
@@ -33,6 +34,7 @@ export interface AiChatResponseDto {
   provider: 'gemini-2.5-flash' | 'fallback-engine';
   recommendedSongs: SongDto[];
   generatedPlaylist: PlaylistDto | null;
+  conversationId?: string;
 }
 
 @Injectable()
@@ -47,7 +49,7 @@ export class AiMoodService {
 
   async chat(
     dto: AiChatRequestDto,
-    userId: string = DEMO_USER_ID,
+    userId?: string,
   ): Promise<AiChatResponseDto> {
     if (!dto || typeof dto.message !== 'string') {
       throw new BadRequestException('message is required');
@@ -59,6 +61,10 @@ export class AiMoodService {
     }
     if (dto.message.length > 2000) {
       throw new BadRequestException('message must be at most 2000 characters');
+    }
+    if (dto.conversationId !== undefined) {
+      if (typeof dto.conversationId !== 'string' || !userId) throw new BadRequestException('Invalid conversation');
+      await this.conversation(userId, dto.conversationId);
     }
 
     const geminiResult = await this.geminiClient.analyzeMood(trimmedMessage);
@@ -89,10 +95,32 @@ export class AiMoodService {
       }
     }
 
-    const recommendedSongs = this.rankSongs(catalogSongs, analysis.mood, analysis.targetBpm);
+    const recommendedSongs = this.rankSongs(catalogSongs.filter(song => !song.isVipOnly && song.audioUrl), analysis.mood, analysis.targetBpm);
 
     let generatedPlaylist: PlaylistDto | null = null;
-    if (dto.createPlaylist === true) {
+    let conversationId: string | undefined;
+    const turn = { userMessage: trimmedMessage, aiReply: analysis.empathyReply,
+      detectedMood: analysis.moodLabel, targetBpm: analysis.targetBpm };
+    if (userId && this.config?.dbMode === 'mysql') {
+      const db = await this.database.requirePrisma();
+      const persisted = await db.$transaction(async tx => {
+        const conversation = dto.conversationId
+          ? await tx.aiConversation.update({ where: { id: dto.conversationId, userId }, data: { updatedAt: new Date() } })
+          : await tx.aiConversation.create({ data: { userId, title: trimmedMessage.slice(0, 120) } });
+        const playlist = dto.createPlaylist === true ? await tx.playlist.create({ data: {
+          id: randomUUID(), userId, title: analysis.playlistTitle.slice(0, 120),
+          description: 'Playlist AI gợi ý theo tâm trạng', mood: analysis.mood,
+          coverUrl: recommendedSongs[0]?.coverUrl ?? '/covers/cover-1.svg', isAiGenerated: true,
+          songs: { create: recommendedSongs.map((song, position) => ({ songId: song.id, position })) },
+        } }) : null;
+        await tx.aiChatLog.create({ data: {
+          id: randomUUID(), userId, ...turn, conversationId: conversation.id, generatedPlaylistId: playlist?.id,
+        } });
+        return { conversation, playlist };
+      });
+      conversationId = persisted.conversation.id;
+      if (persisted.playlist) generatedPlaylist = await this.database.findPlaylistById(persisted.playlist.id);
+    } else if (userId && dto.createPlaylist === true) {
       generatedPlaylist = await this.database.createPlaylist({
         userId,
         title: analysis.playlistTitle,
@@ -105,14 +133,9 @@ export class AiMoodService {
       });
     }
 
-    await this.database.createAiChatLog({
-      userId,
-      userMessage: trimmedMessage,
-      aiReply: analysis.empathyReply,
-      detectedMood: analysis.moodLabel,
-      targetBpm: analysis.targetBpm,
-      generatedPlaylistId: generatedPlaylist?.id ?? null,
-    });
+    if (userId && this.config?.dbMode !== 'mysql') {
+      await this.database.createAiChatLog({ userId, ...turn, generatedPlaylistId: generatedPlaylist?.id ?? null });
+    }
 
     return {
       replyText: analysis.empathyReply,
@@ -122,11 +145,34 @@ export class AiMoodService {
       provider,
       recommendedSongs,
       generatedPlaylist,
+      ...(conversationId ? { conversationId } : {}),
     };
   }
 
-  async getHistory(userId: string = DEMO_USER_ID): Promise<AiChatLogRecord[]> {
+  async getHistory(userId: string): Promise<AiChatLogRecord[]> {
     return this.database.listAiChatLogs(userId);
+  }
+
+  async conversations(userId: string) {
+    const db = await this.database.requirePrisma();
+    return db.aiConversation.findMany({ where: { userId }, take: 50, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }] });
+  }
+
+  async conversation(userId: string, id: string) {
+    const db = await this.database.requirePrisma();
+    const row = await db.aiConversation.findUnique({
+      where: { id, userId },
+      include: { turns: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 100 } },
+    });
+    if (!row) throw new NotFoundException('Conversation not found');
+    return { ...row, turns: row.turns.reverse() };
+  }
+
+  async deleteConversation(userId: string, id: string) {
+    const db = await this.database.requirePrisma();
+    const deleted = await db.aiConversation.deleteMany({ where: { id, userId } });
+    if (!deleted.count) throw new NotFoundException('Conversation not found');
+    return { deleted: true };
   }
 
   private rankSongs(songs: SongDto[], moodCode: MoodType, targetBpm: number): SongDto[] {

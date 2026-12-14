@@ -50,7 +50,8 @@ export class RateLimitGuard implements CanActivate {
 
   private resolveClientIp(request: HttpRequestLike): string {
     // Express resolves trusted proxies in req.ip. Auth limits must ignore client-supplied forwarding headers.
-    if (request.originalUrl?.startsWith('/api/v1/auth/') || request.path?.startsWith('/api/v1/auth/')) {
+    if (request.originalUrl?.startsWith('/api/v1/auth/') || request.path?.startsWith('/api/v1/auth/') ||
+        request.path === '/api/v1/ai/conversation') {
       return request.ip || '127.0.0.1';
     }
     const forwarded = request.headers?.['x-forwarded-for'];

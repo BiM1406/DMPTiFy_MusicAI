@@ -23,6 +23,9 @@ export interface Song {
 }
 
 export interface Playlist {
+  userId?: string | null;
+  revision?: number;
+  isPublic?: boolean;
   songIds: string[];
   id: string;
   title: string;

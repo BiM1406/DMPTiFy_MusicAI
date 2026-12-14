@@ -161,9 +161,10 @@ export function buildOpenApiDocument(): OpenApiSpec {
       '/api/v1/songs/{id}/play': {
         post: {
           tags: ['Catalog'],
-          summary: 'Ghi nhận lượt nghe để cập nhật Bảng xếp hạng',
+          summary: 'Bắt đầu phiên nghe với requestKey idempotent',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', default: 'song-1' } }],
-          responses: { '200': { description: 'Bài hát sau khi tăng playCount' } },
+          requestBody: { required: true, example: { requestKey: '16a09431-5abc-4e02-b542-352a2c327a08' } },
+          responses: { '200': { description: 'ID phiên và ngưỡng thời lượng' } },
         },
       },
       '/api/v1/songs/{id}/like': {
@@ -197,7 +198,7 @@ export function buildOpenApiDocument(): OpenApiSpec {
           tags: ['Catalog'],
           summary: 'Cập nhật danh sách bài hát trong playlist',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', default: 'pl-1' } }],
-          requestBody: { required: true, example: { songIds: ['song-1', 'song-2'] } },
+          requestBody: { required: true, example: { songIds: ['song-1', 'song-2'], revision: 0 } },
           responses: { '200': { description: 'Playlist sau khi cập nhật' } },
         },
       },

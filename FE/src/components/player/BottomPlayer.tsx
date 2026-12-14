@@ -1,91 +1,127 @@
 'use client';
 
-import React, { useRef, useEffect, useCallback, type CSSProperties } from 'react';
+import React, { useRef, useEffect, type CSSProperties } from 'react';
 import {
-  Play,
+  CircleAlert,
+  ExternalLink,
+  Heart,
+  Layers,
+  MessageCircle,
+  Mic2,
   Pause,
+  PictureInPicture2,
+  Play,
+  Search,
   SkipBack,
   SkipForward,
   Volume2,
   VolumeX,
-  Heart,
-  Mic2,
-  MessageCircle,
-  PictureInPicture2,
-  Layers,
+  X,
 } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { useAudioStore } from '../../store/useAudioStore';
 import { CoverImage } from '../common/CoverImage';
 import { resolveEmbeddableSong } from '../../lib/api-client';
 import { useTabVisibility } from '../../hooks/useTabVisibility';
 import { FloatingMiniPip } from './FloatingMiniPip';
 import { PlaybackModeButton } from './PlaybackModeButton';
-import { createPortal } from 'react-dom';
 import { Popover } from '../common/Popover';
 import './player.css';
+import { extractYoutubeVideoId } from '../../lib/youtube';
 import {
-  extractYoutubeVideoId,
-  loadYouTubeIframeApi,
-  type YouTubePlayerInstance,
-} from '../../lib/youtube';
+  canOpenExternal,
+  canPlayNativeAudio,
+  canPlayYouTubeVideo,
+  getExternalYouTubeUrl,
+  getPlaybackCapabilities,
+  isUnavailable,
+} from '../../lib/playback-source';
+import { getYouTubePlaybackAdapter } from '../../lib/youtube-playback-adapter';
 
 const YT_RECOVERY_ERROR_CODES = new Set([2, 5, 100, 101, 150]);
 
-function CrossfadeControl() {
-  const enabled = useAudioStore(s => s.crossfadeEnabled);
-  const seconds = useAudioStore(s => s.crossfadeDuration);
-  const toggle = useAudioStore(s => s.toggleCrossfade);
-  const setDuration = useAudioStore(s => s.setCrossfadeDuration);
-  return <Popover label="Cài đặt chuyển bài mượt Crossfade" className="player-crossfade"
-    panelClassName="player-crossfade-settings" side="above" pressed={enabled && seconds > 0}
-    trigger={<><Layers size={17} /><small>{enabled ? seconds : 0}s</small></>}>
-    <label>Thời gian hòa âm · {enabled ? seconds + ' giây' : 'Tắt'}
-      <input type="range" min={0} max={12} step={1} value={enabled ? seconds : 0}
-        onChange={event => setDuration(Number(event.target.value))} aria-label="Thời gian hòa âm Crossfade (giây)"
-        className="player-range" style={{ '--range-progress': (enabled ? seconds / 12 * 100 : 0) + '%' } as CSSProperties} />
-    </label>
-    <button type="button" onClick={toggle} aria-pressed={enabled}>{enabled ? 'Tắt hòa âm' : 'Bật hòa âm'}</button>
-  </Popover>;
+function CrossfadeControl({ disabled = false }: { disabled?: boolean }) {
+  const enabled = useAudioStore((s) => s.crossfadeEnabled);
+  const seconds = useAudioStore((s) => s.crossfadeDuration);
+  const toggle = useAudioStore((s) => s.toggleCrossfade);
+  const setDuration = useAudioStore((s) => s.setCrossfadeDuration);
+
+  if (disabled) {
+    return (
+      <button
+        type="button"
+        disabled
+        aria-pressed={false}
+        aria-label="Crossfade không khả dụng cho nguồn YouTube"
+        title="Crossfade chỉ hỗ trợ nguồn âm thanh trực tiếp, không áp dụng cho YouTube"
+        className="player-crossfade"
+      >
+        <Layers size={17} />
+        <small>0s</small>
+      </button>
+    );
+  }
+
+  return (
+    <Popover
+      label="Cài đặt chuyển bài mượt Crossfade"
+      className="player-crossfade"
+      panelClassName="player-crossfade-settings"
+      side="above"
+      pressed={enabled && seconds > 0}
+      trigger={
+        <>
+          <Layers size={17} />
+          <small>{enabled ? seconds : 0}s</small>
+        </>
+      }
+    >
+      <label>
+        Thời gian hòa âm · {enabled ? seconds + ' giây' : 'Tắt'}
+        <input
+          type="range"
+          min={0}
+          max={12}
+          step={1}
+          value={enabled ? seconds : 0}
+          onChange={(event) => setDuration(Number(event.target.value))}
+          aria-label="Thời gian hòa âm Crossfade (giây)"
+          className="player-range"
+          style={
+            {
+              '--range-progress': (enabled ? (seconds / 12) * 100 : 0) + '%',
+            } as CSSProperties
+          }
+        />
+      </label>
+      <button type="button" onClick={toggle} aria-pressed={enabled}>
+        {enabled ? 'Tắt hòa âm' : 'Bật hòa âm'}
+      </button>
+    </Popover>
+  );
 }
 
 export const BottomPlayer: React.FC = () => {
-  const nowPlayingRef = useRef<HTMLDialogElement>(null);
   const toolsRef = useRef<HTMLDetailsElement>(null);
+  // Dual-Deck Native Audio Elements (preserved for licensed/native audio crossfade)
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const standbyAudioRef = useRef<HTMLAudioElement | null>(null);
+  const nativeFadeTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const nativeCrossfadeSongIdRef = useRef<string | null>(null);
 
-  // Dual-Deck Architecture: Deck A and Deck B
-  const activeDeckRef = useRef<'A' | 'B'>('A');
-  const playerARef = useRef<YouTubePlayerInstance | null>(null);
-  const playerBRef = useRef<YouTubePlayerInstance | null>(null);
-  const readyARef = useRef(false);
-  const readyBRef = useRef(false);
-  const loadedVideoIdARef = useRef<string | null>(null);
-  const loadedVideoIdBRef = useRef<string | null>(null);
-
-  const isCrossfadingRef = useRef(false);
-  const isBlendingRef = useRef(false);
-  const crossfadeTriggeredRef = useRef<string | null>(null);
   const recoveryAttemptedSongIdRef = useRef<string | null>(null);
-  const ytErroredRef = useRef(false);
-
-  // Audio Handshake State:
-  // Outgoing track NEVER stops until incoming track is confirmed outputting audio stream (onStateChange === 1).
-  const handshakeActiveRef = useRef(false);
-  const handshakeBlendingRef = useRef(false);
-  const blendTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const handshakeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHandledRequestRef = useRef<number>(-1);
 
   const { pipWindow, showInTabMiniPlayer, openDocumentPip, closeMiniPlayer } =
     useTabVisibility();
 
   const currentSong = useAudioStore((s) => s.currentSong);
   const isPlaying = useAudioStore((s) => s.isPlaying);
+  const ytPlayerState = useAudioStore((s) => s.ytPlayerState);
   const currentTime = useAudioStore((s) => s.currentTime);
   const duration = useAudioStore((s) => s.duration);
   const volume = useAudioStore((s) => s.volume);
   const isMuted = useAudioStore((s) => s.isMuted);
-  const playbackMode = useAudioStore(s => s.playbackMode);
-  const queue = useAudioStore(s => s.queue);
   const togglePlay = useAudioStore((s) => s.togglePlay);
   const prevSong = useAudioStore((s) => s.prevSong);
   const setCurrentTime = useAudioStore((s) => s.setCurrentTime);
@@ -102,810 +138,357 @@ export const BottomPlayer: React.FC = () => {
   const playbackError = useAudioStore((s) => s.playbackError);
   const setPlaybackError = useAudioStore((s) => s.setPlaybackError);
   const playbackRequest = useAudioStore((s) => s.playbackRequest);
-  const crossfadeDuration = useAudioStore((s) => s.crossfadeDuration);
 
   const songId = currentSong?.id;
   const ytVideoId = extractYoutubeVideoId(currentSong);
-  const hasYtVideo = Boolean(ytVideoId);
-
-  // Deck accessor helpers
-  const getActivePlayer = () =>
-    activeDeckRef.current === 'A' ? playerARef.current : playerBRef.current;
-  const getInactivePlayer = () =>
-    activeDeckRef.current === 'A' ? playerBRef.current : playerARef.current;
-  const isActiveReady = () =>
-    activeDeckRef.current === 'A' ? readyARef.current : readyBRef.current;
-  const isInactiveReady = () =>
-    activeDeckRef.current === 'A' ? readyBRef.current : readyARef.current;
+  const isYtSource = canPlayYouTubeVideo(currentSong);
+  const isNativeSource = canPlayNativeAudio(currentSong);
+  const capabilities = getPlaybackCapabilities(currentSong);
 
   useEffect(() => useAudioStore.getState().restorePlaybackMode(), []);
 
-  // Pre-buffering: Inactive deck cues upcoming track in queue at 0 volume
-  const prebufferNextTrack = useCallback(() => {
-    if (handshakeActiveRef.current) return;
-    const inactivePlayer = getInactivePlayer();
-    const inactiveReady = isInactiveReady();
-    if (!inactivePlayer || !inactiveReady) return;
+  // Register singleton YouTubePlaybackAdapter callbacks once
+  useEffect(() => {
+    const adapter = getYouTubePlaybackAdapter();
+    adapter.setCallbacks({
+      onStateChange: (nextState) => {
+        const store = useAudioStore.getState();
+        store.setYtPlayerState(nextState);
+        if (
+          nextState === 'PAUSED' &&
+          store.isPlaying &&
+          adapter.getLoadedVideoId() === extractYoutubeVideoId(store.currentSong) &&
+          adapter.getCurrentTime() > 0
+        ) {
+          store.pause();
+        }
+      },
+      onDuration: (reportedDuration) => {
+        if (reportedDuration > 0) {
+          useAudioStore.getState().setDuration(reportedDuration);
+        }
+      },
+      onEnded: (endedVideoId) => {
+        const store = useAudioStore.getState();
+        if (endedVideoId === extractYoutubeVideoId(store.currentSong)) {
+          store.nextSong('ended');
+        }
+      },
+      onError: async (errorCode, message, failedVideoId) => {
+        const store = useAudioStore.getState();
+        const failingSong = store.currentSong;
+        if (!failingSong || extractYoutubeVideoId(failingSong) !== failedVideoId) {
+          return;
+        }
 
-    const state = useAudioStore.getState();
-    if (state.playbackMode === 'repeat-one') return;
-    const upcoming = state.peekNextSong('ended');
-    if (!upcoming || upcoming.id === state.currentSong?.id) return;
+        if (
+          YT_RECOVERY_ERROR_CODES.has(errorCode) &&
+          recoveryAttemptedSongIdRef.current !== failingSong.id
+        ) {
+          recoveryAttemptedSongIdRef.current = failingSong.id;
+          const recovered = await resolveEmbeddableSong(failingSong.id);
+          const latest = useAudioStore.getState();
+          const recoveredYtId = extractYoutubeVideoId(recovered);
+          if (recovered && recoveredYtId && recoveredYtId !== failedVideoId) {
+            latest.mergeSongsIntoCatalog([recovered]);
+            if (latest.currentSong?.id === failingSong.id) {
+              latest.playSong(recovered);
+            }
+            return;
+          }
+        }
 
-    const nextYtId = extractYoutubeVideoId(upcoming);
-    if (!nextYtId) return;
-
-    const inactiveDeck = activeDeckRef.current === 'A' ? 'B' : 'A';
-    const inactiveLoadedRef =
-      inactiveDeck === 'A' ? loadedVideoIdARef : loadedVideoIdBRef;
-
-    if (inactiveLoadedRef.current !== nextYtId) {
-      inactiveLoadedRef.current = nextYtId;
-      try {
-        inactivePlayer.setVolume(0);
-        inactivePlayer.cueVideoById(nextYtId, 0);
-      } catch {
-        // Player may still be initializing
-      }
-    }
+        if (useAudioStore.getState().currentSong?.id === failingSong.id) {
+          useAudioStore.getState().setPlaybackError(message);
+        }
+      },
+      onAutoplayBlocked: (blockedVideoId) => {
+        const store = useAudioStore.getState();
+        if (blockedVideoId === extractYoutubeVideoId(store.currentSong)) {
+          store.pause();
+          store.setPlaybackError(
+            'Trình duyệt tạm chặn tự động phát. Bấm Play trên khung video ở Hero Banner để bắt đầu.',
+          );
+        }
+      },
+    });
   }, []);
 
+  // Policy-compliant tab visibility handling for YouTube (no hidden background playback)
   useEffect(() => {
-    crossfadeTriggeredRef.current = null;
-    prebufferNextTrack();
-  }, [playbackMode, queue, prebufferNextTrack]);
+    if (!isYtSource) return;
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        const store = useAudioStore.getState();
+        if (store.isPlaying && canPlayYouTubeVideo(store.currentSong)) {
+          getYouTubePlaybackAdapter().pauseVideo();
+          store.pause();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [isYtSource]);
 
-  // Reset per-song error recovery state and seed initial YouTube duration
+  // Reset per-song recovery state and seed duration metadata on track change
   useEffect(() => {
     recoveryAttemptedSongIdRef.current = null;
-    ytErroredRef.current = false;
+    nativeCrossfadeSongIdRef.current = null;
     const activeSong = useAudioStore.getState().currentSong;
-    if (
-      activeSong &&
-      extractYoutubeVideoId(activeSong) &&
-      activeSong.duration > 0
-    ) {
+    if (activeSong && activeSong.duration > 0) {
       setDuration(activeSong.duration);
     }
   }, [songId, setDuration]);
 
-  // Sync seekTarget from external triggers (Karaoke click, prevSong rewind, etc.)
+  // Synchronize YouTubePlaybackAdapter with store state (track switches, play/pause, replay)
+  useEffect(() => {
+    const adapter = getYouTubePlaybackAdapter();
+
+    if (!isYtSource || !ytVideoId) {
+      if (adapter.getAdapterState() !== 'IDLE') {
+        adapter.stopVideo();
+      }
+      if (useAudioStore.getState().ytPlayerState !== 'IDLE') {
+        useAudioStore.getState().setYtPlayerState('IDLE');
+      }
+      return;
+    }
+
+    // Ensure native audio never plays concurrently with YouTube
+    audioRef.current?.pause();
+    standbyAudioRef.current?.pause();
+
+    const store = useAudioStore.getState();
+    const isNewRequest = lastHandledRequestRef.current !== playbackRequest;
+    lastHandledRequestRef.current = playbackRequest;
+
+    const loadedId = adapter.getLoadedVideoId();
+    const startSeconds =
+      store.seekTarget !== null && store.seekTarget >= 0 ? store.seekTarget : 0;
+
+    if (loadedId !== ytVideoId) {
+      if (!isPlaying || document.hidden) {
+        // Lazy initialization: keep Vinyl visible & create 0 YouTube iframes until user starts playback
+        if (adapter.isReady() && loadedId) {
+          adapter.cueVideoById(ytVideoId, startSeconds);
+        }
+        return;
+      }
+      if (store.seekTarget !== null) store.clearSeekTarget();
+      adapter.loadVideoById(ytVideoId, startSeconds);
+      return;
+    }
+
+    if (isPlaying && !document.hidden) {
+      if (isNewRequest && store.seekTarget !== null) {
+        const target = store.seekTarget;
+        store.clearSeekTarget();
+        adapter.seekTo(target, true);
+      }
+      if (adapter.getAdapterState() === 'ERROR' || adapter.getAdapterState() === 'ENDED') {
+        adapter.loadVideoById(ytVideoId, startSeconds);
+      } else if (adapter.getPlayerState() !== 1 && adapter.getPlayerState() !== 3) {
+        adapter.playVideo();
+      }
+    } else {
+      adapter.pauseVideo();
+    }
+  }, [isYtSource, ytVideoId, isPlaying, playbackRequest, songId]);
+
+  // Poll real currentTime from YouTube Player ONLY when state === 'PLAYING' (never fake currentTime)
+  useEffect(() => {
+    if (!isYtSource || ytPlayerState !== 'PLAYING') return;
+    const adapter = getYouTubePlaybackAdapter();
+
+    const syncClock = () => {
+      if (adapter.getLoadedVideoId() !== ytVideoId) return;
+      if (adapter.getPlayerState() !== 1) return;
+      const realTime = adapter.getCurrentTime();
+      setCurrentTime(realTime);
+      const realDuration = adapter.getDuration();
+      if (realDuration > 0 && Math.abs(useAudioStore.getState().duration - realDuration) > 0.5) {
+        setDuration(realDuration);
+      }
+    };
+
+    syncClock();
+    const timer = setInterval(syncClock, 200);
+    return () => clearInterval(timer);
+  }, [isYtSource, ytPlayerState, ytVideoId, setCurrentTime, setDuration]);
+
+  // Sync external seekTarget (Karaoke lyrics click, Jam Room sync, prevSong rewind)
   useEffect(() => {
     if (seekTarget === null) return;
-    if (ytVideoId) {
-      const activePlayer = getActivePlayer();
-      if (activePlayer && isActiveReady()) {
-        activePlayer.seekTo(seekTarget, true);
+    if (isYtSource) {
+      const adapter = getYouTubePlaybackAdapter();
+      if (adapter.isReady() && adapter.getLoadedVideoId() === ytVideoId) {
+        adapter.seekTo(seekTarget, true);
         clearSeekTarget();
       }
       return;
     }
-    if (audioRef.current) {
+    if (isNativeSource && audioRef.current) {
       audioRef.current.currentTime = seekTarget;
       clearSeekTarget();
     }
-  }, [seekTarget, clearSeekTarget, playbackRequest, ytVideoId]);
+  }, [seekTarget, clearSeekTarget, isYtSource, isNativeSource, ytVideoId]);
 
-  // Sync native <audio> play/pause when playing local/direct audio assets
+  // Sync Native <audio> play/pause (preserved with Dual-Deck Crossfade support)
   useEffect(() => {
     if (!audioRef.current) return;
-    if (ytVideoId) {
+    if (!isNativeSource) {
       audioRef.current.pause();
+      standbyAudioRef.current?.pause();
       return;
     }
+
     let cancelled = false;
     if (isPlaying) {
       if (audioRef.current.error) audioRef.current.load();
       audioRef.current.play().catch((err) => {
         if (!cancelled && err.name !== 'AbortError') {
           setPlaybackError(
-            'Không phát được bài hát. Anh thử phát lại hoặc chọn bài khác nhé.',
+            'Không phát được bài hát. Vui lòng thử phát lại hoặc chọn bài khác.',
           );
         }
       });
     } else {
       audioRef.current.pause();
+      standbyAudioRef.current?.pause();
     }
     return () => {
       cancelled = true;
     };
-  }, [isPlaying, songId, playbackRequest, setPlaybackError, ytVideoId]);
+  }, [isPlaying, isNativeSource, songId, playbackRequest, setPlaybackError]);
 
-  // Sync volume & mute across both engines and dual decks
+  // Sync Volume & Mute across both YouTubePlaybackAdapter and Native <audio>
   useEffect(() => {
+    const effectiveVolume = isMuted ? 0 : volume;
     if (audioRef.current) {
-      audioRef.current.volume = isMuted ? 0 : volume;
+      audioRef.current.volume = effectiveVolume;
     }
-    const activePlayer = getActivePlayer();
-    const inactivePlayer = getInactivePlayer();
-
-    if (ytVideoId && activePlayer && isActiveReady()) {
-      if (isMuted || volume === 0) {
-        activePlayer.setVolume(0);
-        activePlayer.mute();
-      } else {
-        activePlayer.unMute();
-        if (!isCrossfadingRef.current && !isBlendingRef.current && !handshakeBlendingRef.current) {
-          activePlayer.setVolume(Math.round(volume * 100));
-        }
-      }
-    }
-
-    if (inactivePlayer && isInactiveReady()) {
-      try {
-        inactivePlayer.setVolume(0);
-        inactivePlayer.mute();
-      } catch {
-        // Ignore
-      }
-    }
-  }, [volume, isMuted, ytVideoId]);
-
-  // Audio Handshake (Sequential 2-Phase):
-  // Phase 1: Fade-out outgoing player to 0% while incoming player is strictly HARD-MUTED.
-  // Phase 2: Once outgoing reaches 0%, pause outgoing, switch active deck, unmute incoming and fade-in to base volume.
-  // 100% Zero-Overlap, Zero-Leak.
-  const executeSequentialHandshake = useCallback(
-    (incomingDeck: 'A' | 'B', fadeOutSec: number, fadeInSec: number,
-      reason: 'ended' | 'manual', scheduledId: string, videoId: string) => {
-      if (blendTimerRef.current) {
-        clearInterval(blendTimerRef.current);
-        blendTimerRef.current = null;
-      }
-      if (handshakeTimeoutRef.current) {
-        clearTimeout(handshakeTimeoutRef.current);
-        handshakeTimeoutRef.current = null;
-      }
-
-      const outgoingPlayer = getActivePlayer();
-      const incomingPlayer =
-        incomingDeck === 'A' ? playerARef.current : playerBRef.current;
-
-      const state = useAudioStore.getState();
-      const baseVolume = state.isMuted ? 0 : state.volume;
-
-      if (!outgoingPlayer || !incomingPlayer) {
-        try {
-          outgoingPlayer?.pauseVideo();
-          outgoingPlayer?.setVolume(0);
-          outgoingPlayer?.mute();
-        } catch {
-          // Ignore
-        }
-        activeDeckRef.current = incomingDeck;
-        handshakeActiveRef.current = false;
-        handshakeBlendingRef.current = false;
-        isCrossfadingRef.current = false;
-        isBlendingRef.current = false;
-        useAudioStore.getState().setIsCrossfading(false);
-        state.nextSong(reason);
-        return;
-      }
-
-      handshakeBlendingRef.current = true;
-      useAudioStore.getState().setIsCrossfading(true);
-
-      // Strictly hard-mute incoming player during Phase 1 to prevent any 1s YouTube audio leak
-      try {
-        incomingPlayer.mute();
-        incomingPlayer.setVolume(0);
-      } catch {
-        // Ignore
-      }
-
-      // --- PHASE 1: Fade-out outgoing player ---
-      const fadeOutMs = Math.max(400, fadeOutSec * 1000);
-      const startFadeOut = Date.now();
-      const initialOutVolume = baseVolume;
-
-      blendTimerRef.current = setInterval(() => {
-        const latest = useAudioStore.getState();
-        const candidate = latest.peekNextSong(reason);
-        if (!latest.isPlaying || latest.playbackRequest !== state.playbackRequest ||
-            latest.playbackMode !== state.playbackMode || latest.currentSong?.id !== state.currentSong?.id ||
-            candidate?.id !== scheduledId || extractYoutubeVideoId(candidate) !== videoId) {
-          if (blendTimerRef.current) clearInterval(blendTimerRef.current);
-          blendTimerRef.current = null;
-          handshakeActiveRef.current = false;
-          handshakeBlendingRef.current = false;
-          crossfadeTriggeredRef.current = null;
-          latest.setIsCrossfading(false);
-          try {
-            incomingPlayer.mute();
-            incomingPlayer.pauseVideo();
-            outgoingPlayer.setVolume(Math.round((latest.isMuted ? 0 : latest.volume) * 100));
-          } catch {
-            // The deck may have been disposed during a source change.
-          }
-          if (latest.isPlaying && latest.playbackRequest === state.playbackRequest &&
-              latest.currentSong?.id === state.currentSong?.id && outgoingPlayer.getPlayerState?.() === 0) {
-            latest.nextSong('ended');
-          }
-          prebufferNextTrack();
-          return;
-        }
-        const elapsed = Date.now() - startFadeOut;
-        const progress = Math.min(1, elapsed / fadeOutMs);
-        const vol = initialOutVolume * (1 - progress);
-
-        try {
-          outgoingPlayer.setVolume(Math.round(vol * 100));
-          // Re-enforce mute on incoming just in case
-          incomingPlayer.setVolume(0);
-          incomingPlayer.mute();
-        } catch {
-          // Ignore transient volume set errors
-        }
-
-        if (progress >= 1) {
-          if (blendTimerRef.current) {
-            clearInterval(blendTimerRef.current);
-            blendTimerRef.current = null;
-          }
-
-          // Complete Phase 1: Mute & pause outgoing
-          try {
-            outgoingPlayer.pauseVideo();
-            outgoingPlayer.setVolume(0);
-            outgoingPlayer.mute();
-          } catch {
-            // Ignore
-          }
-
-          // Swap active deck reference and advance store song
-          activeDeckRef.current = incomingDeck;
-          crossfadeTriggeredRef.current = null;
-          latest.nextSong(reason);
-
-          // --- PHASE 2: Fade-in incoming player ---
-          const fadeInMs = Math.max(400, fadeInSec * 1000);
-          const startFadeIn = Date.now();
-
-          try {
-            incomingPlayer.setVolume(0);
-            if (!latest.isMuted && latest.volume > 0) incomingPlayer.unMute();
-            incomingPlayer.playVideo();
-          } catch {
-            // Ignore
-          }
-
-          blendTimerRef.current = setInterval(() => {
-            const inElapsed = Date.now() - startFadeIn;
-            const inProgress = Math.min(1, inElapsed / fadeInMs);
-            const current = useAudioStore.getState();
-            const targetVolume = current.isMuted ? 0 : current.volume;
-            const inVol = targetVolume * inProgress;
-
-            try {
-              incomingPlayer.setVolume(Math.round(inVol * 100));
-            } catch {
-              // Ignore
-            }
-
-            if (inProgress >= 1) {
-              if (blendTimerRef.current) {
-                clearInterval(blendTimerRef.current);
-                blendTimerRef.current = null;
-              }
-              try {
-                incomingPlayer.setVolume(Math.round(targetVolume * 100));
-              } catch {
-                // Ignore
-              }
-
-              handshakeActiveRef.current = false;
-              handshakeBlendingRef.current = false;
-              isCrossfadingRef.current = false;
-              isBlendingRef.current = false;
-              useAudioStore.getState().setIsCrossfading(false);
-              prebufferNextTrack();
-            }
-          }, 30);
-        }
-      }, 30);
-    },
-    [prebufferNextTrack],
-  );
-
-  // Audio Handshake: Initiates preload on inactive player in HARD-MUTE mode and executes sequential transition
-  const initiateAudioHandshake = useCallback(
-    (trigger: 'auto' | 'manual', fadeOutSec: number, fadeInSec: number) => {
-      if (handshakeActiveRef.current) return;
-
-      const state = useAudioStore.getState();
-      const reason = trigger === 'auto' ? 'ended' : 'manual';
-      const upcoming = state.peekNextSong(reason);
-      const nextYtId = extractYoutubeVideoId(upcoming);
-      if (!upcoming || !nextYtId || nextYtId === extractYoutubeVideoId(state.currentSong)) {
-        if (trigger === 'manual') state.nextSong();
-        return;
-      }
-
-      const inactivePlayer = getInactivePlayer();
-      if (!inactivePlayer || !isInactiveReady()) {
-        if (trigger === 'manual') useAudioStore.getState().nextSong();
-        return;
-      }
-
-      handshakeActiveRef.current = true;
-      handshakeBlendingRef.current = false;
-      const incomingDeck = activeDeckRef.current === 'A' ? 'B' : 'A';
-      const incomingLoadedRef =
-        incomingDeck === 'A' ? loadedVideoIdARef : loadedVideoIdBRef;
-
-      // Strictly hard-mute before loading next video
-      try {
-        inactivePlayer.setVolume(0);
-        inactivePlayer.mute();
-      } catch {
-        // Ignore
-      }
-
-      incomingLoadedRef.current = nextYtId;
-      try {
-        inactivePlayer.loadVideoById(nextYtId, 0);
-      } catch {
-        handshakeActiveRef.current = false;
-        if (trigger === 'manual') useAudioStore.getState().nextSong();
-        return;
-      }
-
-      executeSequentialHandshake(incomingDeck, fadeOutSec, fadeInSec, reason, upcoming.id, nextYtId);
-    },
-    [executeSequentialHandshake],
-  );
-
-  // Mount & tear down Dual-Deck YouTube IFrame Players
-  useEffect(() => {
-    if (!hasYtVideo) {
-      return;
-    }
-
-    let cancelled = false;
-    let localPlayerA: YouTubePlayerInstance | null = null;
-    let localPlayerB: YouTubePlayerInstance | null = null;
-
-    const handleYtEnded = () => {
-      const state = useAudioStore.getState();
-      const loadedId = activeDeckRef.current === 'A' ? loadedVideoIdARef.current : loadedVideoIdBRef.current;
-      if (state.isPlaying && loadedId === extractYoutubeVideoId(state.currentSong)) {
-        state.nextSong('ended');
-      }
-    };
-
-    const handleYtError = async (errorCode: number) => {
-      ytErroredRef.current = true;
-      const state = useAudioStore.getState();
-      const failingSong = state.currentSong;
-      const failingYtId = extractYoutubeVideoId(failingSong);
-
-      if (!failingSong || !YT_RECOVERY_ERROR_CODES.has(errorCode)) {
-        state.setPlaybackError(
-          'Không phát được bài hát này từ YouTube. Anh thử bài khác nhé.',
-        );
-        return;
-      }
-
-      if (recoveryAttemptedSongIdRef.current === failingSong.id) {
-        state.setPlaybackError(
-          'Không phát được bài hát này từ YouTube. Anh thử bài khác nhé.',
-        );
-        return;
-      }
-
-      recoveryAttemptedSongIdRef.current = failingSong.id;
-
-      const recovered = await resolveEmbeddableSong(failingSong.id);
-      if (cancelled) {
-        return;
-      }
-
-      const latest = useAudioStore.getState();
-      const recoveredYtId = extractYoutubeVideoId(recovered);
-      if (recovered && recoveredYtId && recoveredYtId !== failingYtId) {
-        latest.mergeSongsIntoCatalog([recovered]);
-        if (latest.currentSong?.id === failingSong.id) {
-          latest.playSong(recovered);
-        }
-        return;
-      }
-
-      if (latest.currentSong?.id === failingSong.id) {
-        latest.setPlaybackError(
-          'Không phát được bài hát này từ YouTube. Anh thử bài khác nhé.',
-        );
-      }
-    };
-
-    void loadYouTubeIframeApi().then((yt) => {
-      if (cancelled) {
-        return;
-      }
-      if (!yt || typeof yt.Player !== 'function') {
-        setPlaybackError(
-          'Không phát được bài hát này từ YouTube. Anh thử bài khác nhé.',
-        );
-        return;
-      }
-
-      const hostA =
-        typeof document !== 'undefined'
-          ? document.getElementById('dmptify-yt-player-a')
-          : null;
-      const hostB =
-        typeof document !== 'undefined'
-          ? document.getElementById('dmptify-yt-player-b')
-          : null;
-      if (!hostA || !hostB) {
-        return;
-      }
-
-      readyARef.current = false;
-      readyBRef.current = false;
-      loadedVideoIdARef.current = null;
-      loadedVideoIdBRef.current = null;
-
-      const initDeck = (deck: 'A' | 'B', hostId: string) => {
-        return new yt.Player(hostId, {
-          width: '160',
-          height: '90',
-          playerVars: {
-            controls: 0,
-            disablekb: 1,
-            fs: 0,
-            playsinline: 1,
-            rel: 0,
-          },
-          events: {
-            onReady: (event) => {
-              if (cancelled) return;
-              const player = event.target;
-              if (deck === 'A') {
-                playerARef.current = player;
-                readyARef.current = true;
-              } else {
-                playerBRef.current = player;
-                readyBRef.current = true;
-              }
-              ytErroredRef.current = false;
-
-              const state = useAudioStore.getState();
-              if (deck === activeDeckRef.current) {
-                player.setVolume(Math.round(state.volume * 100));
-                if (state.isMuted || state.volume === 0) {
-                  player.mute();
-                } else {
-                  player.unMute();
-                }
-
-                const targetId = extractYoutubeVideoId(state.currentSong);
-                if (targetId) {
-                  const pendingSeek = state.seekTarget;
-                  const startSeconds =
-                    pendingSeek !== null && pendingSeek > 0 ? pendingSeek : 0;
-                  if (pendingSeek !== null) {
-                    state.clearSeekTarget();
-                  }
-
-                  if (deck === 'A') {
-                    loadedVideoIdARef.current = targetId;
-                  } else {
-                    loadedVideoIdBRef.current = targetId;
-                  }
-
-                  if (state.isPlaying) {
-                    player.loadVideoById(targetId, startSeconds);
-                  } else {
-                    player.cueVideoById(targetId, startSeconds);
-                  }
-
-                  const reportedDuration = player.getDuration();
-                  if (
-                    typeof reportedDuration === 'number' &&
-                    reportedDuration > 0
-                  ) {
-                    state.setDuration(reportedDuration);
-                  }
-                }
-              } else {
-                // Inactive standby deck starts silent
-                player.setVolume(0);
-                prebufferNextTrack();
-              }
-            },
-            onStateChange: (event) => {
-              if (cancelled) return;
-              const player = event.target;
-              if (deck === activeDeckRef.current) {
-                if (event.data === 1 || event.data === 5) {
-                  const reportedDuration = player.getDuration();
-                  if (
-                    typeof reportedDuration === 'number' &&
-                    reportedDuration > 0
-                  ) {
-                    useAudioStore.getState().setDuration(reportedDuration);
-                  }
-                }
-                if (event.data === 0) {
-                  if (!isCrossfadingRef.current && !handshakeActiveRef.current) {
-                    handleYtEnded();
-                  }
-                }
-              } else {
-                // Inactive standby deck: strictly enforce hardware mute to kill any 1s YouTube audio leak
-                try {
-                  player.setVolume(0);
-                  player.mute();
-                } catch {
-                  // Ignore
-                }
-              }
-            },
-            onError: (event) => {
-              if (cancelled) return;
-              if (deck === activeDeckRef.current) {
-                void handleYtError(event.data);
-              }
-            },
-          },
-        });
-      };
-
-      localPlayerA = initDeck('A', 'dmptify-yt-player-a');
-      localPlayerB = initDeck('B', 'dmptify-yt-player-b');
-      playerARef.current = localPlayerA;
-      playerBRef.current = localPlayerB;
-    });
-
-    return () => {
-      cancelled = true;
-      readyARef.current = false;
-      readyBRef.current = false;
-      loadedVideoIdARef.current = null;
-      loadedVideoIdBRef.current = null;
-      ytErroredRef.current = false;
-      isCrossfadingRef.current = false;
-      isBlendingRef.current = false;
-      if (blendTimerRef.current) {
-        clearInterval(blendTimerRef.current);
-        blendTimerRef.current = null;
-      }
-      if (handshakeTimeoutRef.current) {
-        clearTimeout(handshakeTimeoutRef.current);
-        handshakeTimeoutRef.current = null;
-      }
-      handshakeActiveRef.current = false;
-      handshakeBlendingRef.current = false;
-      if (localPlayerA) {
-        try {
-          localPlayerA.destroy();
-        } catch {
-          // Ignore teardown errors
-        }
-      }
-      if (localPlayerB) {
-        try {
-          localPlayerB.destroy();
-        } catch {
-          // Ignore teardown errors
-        }
-      }
-      if (playerARef.current === localPlayerA) {
-        playerARef.current = null;
-      }
-      if (playerBRef.current === localPlayerB) {
-        playerBRef.current = null;
-      }
-    };
-  }, [
-    hasYtVideo,
-    setPlaybackError,
-    prebufferNextTrack,
-  ]);
-
-  // Sync YouTube track switches & play/pause once active player is ready
-  useEffect(() => {
-    if (!ytVideoId) return;
-    const activePlayer = getActivePlayer();
-    if (!activePlayer || !isActiveReady()) return;
-
-    const activeDeck = activeDeckRef.current;
-    const activeLoadedRef =
-      activeDeck === 'A' ? loadedVideoIdARef : loadedVideoIdBRef;
-
-    // If active player is already playing this video (e.g. smoothly transitioned via crossfade), do not restart
-    if (activeLoadedRef.current !== ytVideoId) {
-      activeLoadedRef.current = ytVideoId;
-      ytErroredRef.current = false;
-      isCrossfadingRef.current = false;
-      useAudioStore.getState().setIsCrossfading(false);
-      crossfadeTriggeredRef.current = null;
-
-      const store = useAudioStore.getState();
-      const startSeconds =
-        store.seekTarget !== null && store.seekTarget > 0
-          ? store.seekTarget
-          : 0;
-      if (store.seekTarget !== null) {
-        store.clearSeekTarget();
-      }
-      store.setCurrentTime(startSeconds);
-
-      const baseVolume = store.isMuted ? 0 : store.volume;
-      activePlayer.setVolume(Math.round(baseVolume * 100));
-
-      if (isPlaying) {
-        activePlayer.loadVideoById(ytVideoId, startSeconds);
-      } else {
-        activePlayer.cueVideoById(ytVideoId, startSeconds);
-      }
-
-      prebufferNextTrack();
-      return;
-    }
-
-    if (isPlaying) {
-      if (ytErroredRef.current) {
-        ytErroredRef.current = false;
-        activePlayer.loadVideoById(ytVideoId);
-      } else {
-        activePlayer.playVideo();
-      }
+    const adapter = getYouTubePlaybackAdapter();
+    adapter.setVolume(Math.round(volume * 100));
+    if (isMuted || volume === 0) {
+      adapter.mute();
     } else {
-      activePlayer.pauseVideo();
+      adapter.unMute();
     }
+  }, [volume, isMuted]);
 
-    prebufferNextTrack();
-  }, [ytVideoId, isPlaying, playbackRequest, songId, prebufferNextTrack]);
-
-  // Dual-Deck Overlapping Equal-Power Crossfade & Polling Loop
+  // MediaSession integration for OS/hardware media keys
   useEffect(() => {
-    if (!ytVideoId || !isPlaying) {
-      crossfadeTriggeredRef.current = null;
-      isCrossfadingRef.current = false;
-      useAudioStore.getState().setIsCrossfading(false);
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !currentSong) {
       return;
     }
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: currentSong.title,
+        artist: currentSong.artist,
+        album: currentSong.album || 'DMPTiFy',
+        artwork: currentSong.coverUrl ? [{ src: currentSong.coverUrl }] : [],
+      });
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      navigator.mediaSession.setActionHandler('play', () => useAudioStore.getState().resume());
+      navigator.mediaSession.setActionHandler('pause', () => useAudioStore.getState().pause());
+      navigator.mediaSession.setActionHandler('previoustrack', () => useAudioStore.getState().prevSong());
+      navigator.mediaSession.setActionHandler('nexttrack', () => useAudioStore.getState().nextSong());
+    } catch {
+      // Ignore partial MediaSession implementations.
+    }
+  }, [currentSong, isPlaying]);
 
-    const intervalId = setInterval(() => {
-      const activePlayer = getActivePlayer();
-      const activeReady = isActiveReady();
-      const activeDeck = activeDeckRef.current;
-      const activeLoaded =
-        activeDeck === 'A'
-          ? loadedVideoIdARef.current
-          : loadedVideoIdBRef.current;
+  useEffect(
+    () => () => {
+      if (nativeFadeTimerRef.current) clearInterval(nativeFadeTimerRef.current);
+    },
+    [],
+  );
 
-      if (!activePlayer || !activeReady || activeLoaded !== ytVideoId) {
-        return;
-      }
+  // Equal-power dual-deck crossfade for Native/Licensed Audio
+  const triggerNativeCrossfade = (upcomingUrl: string, xfSeconds: number) => {
+    const primary = audioRef.current;
+    const standby = standbyAudioRef.current;
+    if (!primary || !standby) return;
 
-      const nextDuration = activePlayer.getDuration();
-      if (
-        typeof nextDuration === 'number' &&
-        Number.isFinite(nextDuration) &&
-        nextDuration > 0
-      ) {
-        if (Math.abs(useAudioStore.getState().duration - nextDuration) > 0.5) {
-          setDuration(nextDuration);
-        }
-      }
+    standby.src = upcomingUrl;
+    standby.volume = 0;
+    void standby.play().catch(() => undefined);
+    useAudioStore.getState().setIsCrossfading(true);
 
-      const playerState =
-        typeof activePlayer.getPlayerState === 'function'
-          ? activePlayer.getPlayerState()
-          : 1;
-      if (playerState !== 1) {
-        return;
-      }
+    const durationMs = Math.max(500, xfSeconds * 1000);
+    const startedAt = Date.now();
+    if (nativeFadeTimerRef.current) clearInterval(nativeFadeTimerRef.current);
 
-      const nextTime = activePlayer.getCurrentTime();
-      if (
-        typeof nextTime !== 'number' ||
-        !Number.isFinite(nextTime) ||
-        nextTime < 0
-      ) {
-        return;
-      }
-
-      setCurrentTime(nextTime);
-
+    nativeFadeTimerRef.current = setInterval(() => {
+      const progress = Math.min(1, (Date.now() - startedAt) / durationMs);
       const state = useAudioStore.getState();
-      const curDuration = state.duration;
-      const xfDuration = state.crossfadeDuration;
-      const isXfEnabled = state.crossfadeEnabled && xfDuration > 0;
+      const baseVol = state.isMuted ? 0 : state.volume;
+      // Equal-power curve: cos(p * pi/2) / sin(p * pi/2)
+      primary.volume = baseVol * Math.cos((progress * Math.PI) / 2);
+      standby.volume = baseVol * Math.sin((progress * Math.PI) / 2);
 
-      // Sequential 2-Phase Handshake when entering last crossfadeDuration seconds:
-      // Fade-out outgoing track completely to 0%, then fade-in incoming track from 0%.
-      if (
-        isXfEnabled &&
-        state.playbackMode !== 'repeat-one' &&
-        curDuration > xfDuration * 2 &&
-        nextTime >= curDuration - Math.min(xfDuration, 3.5)
-      ) {
-        if (!handshakeActiveRef.current && crossfadeTriggeredRef.current !== songId) {
-          crossfadeTriggeredRef.current = songId ?? null;
-          initiateAudioHandshake('auto', 2.0, 1.5);
-        }
-      } else if (!handshakeBlendingRef.current && !isBlendingRef.current) {
-        if (!state.isMuted) {
-          activePlayer.setVolume(Math.round(state.volume * 100));
-        }
+      if (progress >= 1) {
+        if (nativeFadeTimerRef.current) clearInterval(nativeFadeTimerRef.current);
+        nativeFadeTimerRef.current = null;
+        standby.pause();
+        primary.volume = baseVol;
+        state.setIsCrossfading(false);
       }
-    }, 200);
+    }, 40);
+  };
 
-    return () => clearInterval(intervalId);
-  }, [
-    ytVideoId,
-    isPlaying,
-    setCurrentTime,
-    setDuration,
-    songId,
-    initiateAudioHandshake,
-  ]);
-
-  // Manual Next Track Skip: Smooth Sequential Handshake (Fade out current -> Fade in next)
-  const handleManualNext = () => {
-    if (handshakeActiveRef.current) return;
+  const handleTimeUpdate = () => {
+    const el = audioRef.current;
+    if (!el || !isNativeSource) return;
+    const t = el.currentTime;
+    setCurrentTime(t);
 
     const state = useAudioStore.getState();
-    if (!state.isPlaying || !ytVideoId || !state.crossfadeEnabled || state.playbackMode === 'repeat-one') {
-      state.nextSong();
-      return;
+    const xf = state.crossfadeDuration;
+    if (
+      state.crossfadeEnabled &&
+      xf > 0 &&
+      state.playbackMode !== 'repeat-one' &&
+      state.duration > xf * 2 &&
+      t >= state.duration - xf &&
+      nativeCrossfadeSongIdRef.current !== songId
+    ) {
+      const next = state.peekNextSong('ended');
+      if (next && canPlayNativeAudio(next) && next.audioUrl) {
+        nativeCrossfadeSongIdRef.current = songId ?? null;
+        triggerNativeCrossfade(next.audioUrl, Math.min(xf, state.duration - t));
+      }
     }
-
-    initiateAudioHandshake('manual', 0.6, 1.0);
   };
 
-  // Time update event handler for native audio
-  const handleTimeUpdate = () => {
-    if (audioRef.current) {
-      setCurrentTime(audioRef.current.currentTime);
-    }
-  };
-
-  // Loaded metadata event handler for native audio
   const handleLoadedMetadata = () => {
-    if (audioRef.current) {
+    if (audioRef.current && isNativeSource) {
       setDuration(audioRef.current.duration || 30);
     }
   };
 
-  // Seekbar change handler
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newTime = parseFloat(e.target.value);
-    if (ytVideoId) {
-      const activePlayer = getActivePlayer();
-      if (activePlayer && isActiveReady()) {
-        activePlayer.seekTo(newTime, true);
-        const curDuration = duration || 30;
-        const xfDuration = crossfadeDuration;
-        if (newTime < curDuration - xfDuration && isCrossfadingRef.current) {
-          isCrossfadingRef.current = false;
-          useAudioStore.getState().setIsCrossfading(false);
-          const inactivePlayer = getInactivePlayer();
-          try {
-            inactivePlayer?.pauseVideo();
-            inactivePlayer?.setVolume(0);
-          } catch {
-            // Ignore
-          }
-          prebufferNextTrack();
-        }
-      }
-    } else if (audioRef.current) {
+    if (isYtSource) {
+      getYouTubePlaybackAdapter().seekTo(newTime, true);
+    } else if (isNativeSource && audioRef.current) {
       audioRef.current.currentTime = newTime;
     }
     setCurrentTime(newTime);
   };
 
-  // Song end handler for native audio
   const handleEnded = () => {
     const state = useAudioStore.getState();
-    if (state.isPlaying && state.currentSong?.id === songId) state.nextSong('ended');
+    if (isNativeSource && state.isPlaying && state.currentSong?.id === songId) {
+      state.nextSong('ended');
+    }
   };
 
-  // Format seconds to mm:ss
+  const handleManualNext = () => {
+    useAudioStore.getState().nextSong();
+  };
+
   const formatTime = (secs: number) => {
     if (isNaN(secs)) return '0:00';
     const mins = Math.floor(secs / 60);
@@ -913,21 +496,45 @@ export const BottomPlayer: React.FC = () => {
     return `${mins}:${remainingSecs < 10 ? '0' : ''}${remainingSecs}`;
   };
 
-  if (!currentSong) return null;
+  if (!currentSong) {
+    return (
+      <footer data-glass="player" className="app-player idle-player" aria-label="Trình phát nhạc">
+        <span className="idle-player-icon" aria-hidden="true">
+          <Play size={18} />
+        </span>
+        <div>
+          <strong>Chưa chọn bài hát</strong>
+          <p>Chọn một bài có nguồn phát để bắt đầu.</p>
+        </div>
+        <div className="idle-player-controls">
+          <button type="button" disabled aria-label="Bài trước">
+            <SkipBack size={17} />
+          </button>
+          <button type="button" disabled aria-label="Phát nhạc">
+            <Play size={17} />
+          </button>
+          <button type="button" disabled aria-label="Bài tiếp theo">
+            <SkipForward size={17} />
+          </button>
+        </div>
+      </footer>
+    );
+  }
 
   const seekMax = duration > 0 ? duration : 30;
-  const seekProgressPercent = Math.min(
-    100,
-    Math.max(0, (currentTime / seekMax) * 100),
-  );
-  const volumeProgressPercent = Math.min(
-    100,
-    Math.max(0, (isMuted ? 0 : volume) * 100),
-  );
+  const seekProgressPercent = Math.min(100, Math.max(0, (currentTime / seekMax) * 100));
+  const volumeProgressPercent = Math.min(100, Math.max(0, (isMuted ? 0 : volume) * 100));
+  const externalYoutubeUrl = getExternalYouTubeUrl(currentSong);
+  const trackUnavailable = isUnavailable(currentSong);
+
+  // Reflect actual playback state: for YouTube, avoid showing fake Pause icon before video starts or after error
+  const showActivePlaying = isYtSource
+    ? isPlaying && (ytPlayerState === 'PLAYING' || ytPlayerState === 'BUFFERING' || ytPlayerState === 'LOADING')
+    : isPlaying;
 
   const actions = (
     <>
-      <CrossfadeControl />
+      <CrossfadeControl disabled={!capabilities.crossfade} />
       <button
         type="button"
         onClick={openDocumentPip}
@@ -981,9 +588,7 @@ export const BottomPlayer: React.FC = () => {
           step={0.01}
           value={isMuted ? 0 : volume}
           onChange={(e) => setVolume(parseFloat(e.target.value))}
-          style={
-            { '--range-progress': `${volumeProgressPercent}%` } as CSSProperties
-          }
+          style={{ '--range-progress': `${volumeProgressPercent}%` } as CSSProperties}
           className="player-range w-20 cursor-pointer accent-emerald-500"
         />
       </div>
@@ -998,60 +603,86 @@ export const BottomPlayer: React.FC = () => {
       className="app-player relative grid h-player select-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 border-t border-border-hairline bg-surface-chrome px-3 transition-colors sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] sm:gap-x-3 lg:gap-x-4 lg:px-6"
     >
       {playbackError && (
-        <div
-          role="alert"
-          className="absolute bottom-full left-0 right-0 flex items-center justify-between gap-2 bg-rose-950 px-4 py-2 text-xs text-white"
-        >
-          <span>{playbackError}</span>
-          <button
-            type="button"
-            className="min-h-11 shrink-0 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-2 font-medium transition-colors"
-            onClick={() => {
-              recoveryAttemptedSongIdRef.current = null;
-              if (currentSong) useAudioStore.getState().playSong(currentSong);
-            }}
-          >
-            Thử lại
-          </button>
+        <div role="alert" data-glass="dropdown" className="player-toast">
+          <CircleAlert size={17} className="player-toast-icon" aria-hidden="true" />
+          <span className="player-toast-text">{playbackError}</span>
+          <div className="player-toast-actions">
+            {trackUnavailable && (
+              <button
+                type="button"
+                className="player-toast-btn"
+                onClick={() => {
+                  setPlaybackError(null);
+                  useAudioStore.getState().setView('discover');
+                  useAudioStore.getState().setSearchQuery(`${currentSong.title} ${currentSong.artist}`);
+                }}
+              >
+                <Search size={13} />
+                <span>Tìm trên YouTube</span>
+              </button>
+            )}
+            {canOpenExternal(currentSong) && externalYoutubeUrl && (
+              <a
+                href={externalYoutubeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="player-toast-btn"
+              >
+                <ExternalLink size={13} />
+                <span>Mở YouTube</span>
+              </a>
+            )}
+            {isNativeSource && currentSong.audioUrl && (
+              <button
+                type="button"
+                className="player-toast-btn"
+                onClick={() => useAudioStore.getState().playSong(currentSong)}
+              >
+                <span>Thử lại</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Đóng thông báo"
+              title="Đóng thông báo"
+              className="player-toast-close"
+              onClick={() => setPlaybackError(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Hidden Native Audio Element */}
+      {/* Dual-Deck Native Audio Elements (only active for direct/licensed audio sources) */}
       <audio
+        id="dmptify-yt-player-a"
         ref={audioRef}
-        src={ytVideoId ? undefined : currentSong.audioUrl}
-        onTimeUpdate={ytVideoId ? undefined : handleTimeUpdate}
-        onLoadedMetadata={ytVideoId ? undefined : handleLoadedMetadata}
-        onEnded={ytVideoId ? undefined : handleEnded}
+        src={isNativeSource ? currentSong.audioUrl || undefined : undefined}
+        onTimeUpdate={isNativeSource ? handleTimeUpdate : undefined}
+        onLoadedMetadata={isNativeSource ? handleLoadedMetadata : undefined}
+        onEnded={isNativeSource ? handleEnded : undefined}
         onError={
-          ytVideoId
-            ? undefined
-            : () =>
+          isNativeSource
+            ? () =>
                 setPlaybackError(
-                  'Không tải được audio. Anh thử lại hoặc chọn bài khác nhé.',
+                  'Không tải được nguồn âm thanh trực tiếp. Vui lòng thử lại hoặc chọn bài khác.',
                 )
+            : undefined
         }
       />
-
-      {/* Off-screen dual-deck YouTube IFrame Player mount hosts (kept in viewport with 0.01 opacity to avoid Chrome background throttling) */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed bottom-0 right-0 z-[-1] h-[90px] w-[160px] overflow-hidden opacity-[0.01]"
-      >
-        <div id="dmptify-yt-player-a" />
-        <div id="dmptify-yt-player-b" />
-      </div>
+      <audio id="dmptify-yt-player-b" ref={standbyAudioRef} preload="none" />
 
       {/* Left: Track Information */}
       <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2.5">
-        <button type="button" aria-label="Mở màn hình đang phát" onClick={() => nowPlayingRef.current?.showModal()} className="relative w-11 h-11 sm:w-12 sm:h-12 rounded-lg overflow-hidden bg-surface-raised shrink-0 ring-1 ring-border-hairline">
+        <div className="relative w-11 h-11 sm:w-12 sm:h-12 rounded-lg overflow-hidden bg-surface-raised shrink-0 ring-1 ring-border-hairline">
           <CoverImage
             src={currentSong.coverUrl}
             alt=""
             sizes="48px"
             iconSize={18}
           />
-        </button>
+        </div>
 
         <div className="flex min-w-0 flex-col gap-0.5 overflow-hidden">
           <span
@@ -1085,17 +716,39 @@ export const BottomPlayer: React.FC = () => {
         </button>
       </div>
 
-      <details ref={toolsRef} className="player-tools relative col-start-2 row-start-1 justify-self-end sm:col-start-3 xl:hidden"
-        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
-        onKeyDown={event => { if (event.key === 'Escape' && toolsRef.current) { toolsRef.current.open = false; toolsRef.current.querySelector('summary')?.focus(); } }}>
-        <summary className="flex min-h-11 items-center rounded-full px-3 text-sm font-semibold">Tùy chọn</summary>
-        <div data-glass="dropdown" className="absolute bottom-full right-0 mb-2 flex flex-wrap items-center justify-center gap-1 p-2">{actions}</div>
+      <details
+        ref={toolsRef}
+        className="player-tools relative col-start-2 row-start-1 justify-self-end sm:col-start-3 xl:hidden"
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            event.currentTarget.open = false;
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && toolsRef.current) {
+            toolsRef.current.open = false;
+            toolsRef.current.querySelector('summary')?.focus();
+          }
+        }}
+      >
+        <summary className="flex min-h-11 items-center rounded-full px-3 text-sm font-semibold">
+          Tùy chọn
+        </summary>
+        <div
+          data-glass="dropdown"
+          className="absolute bottom-full right-0 mb-2 flex flex-wrap items-center justify-center gap-1 p-2"
+        >
+          {actions}
+        </div>
       </details>
 
       {/* Center: Controls & Seekbar */}
       <div className="col-span-2 row-start-2 flex w-full max-w-xl min-w-0 flex-col items-center justify-center justify-self-center sm:col-span-1 sm:col-start-2 sm:row-start-1">
         <div className="relative z-10 flex items-center justify-center gap-1.5 sm:gap-2">
-          <PlaybackModeButton kind="shuffle" className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors" />
+          <PlaybackModeButton
+            kind="shuffle"
+            className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors"
+          />
 
           <button
             type="button"
@@ -1110,11 +763,11 @@ export const BottomPlayer: React.FC = () => {
           <button
             type="button"
             onClick={togglePlay}
-            aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'}
+            aria-label={showActivePlaying ? 'Tạm dừng' : 'Phát nhạc'}
             className="group flex h-11 w-11 items-center justify-center rounded-full"
           >
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500 text-slate-950 transition-colors group-hover:bg-emerald-400">
-              {isPlaying ? (
+              {showActivePlaying ? (
                 <Pause className="w-5 h-5 fill-slate-950" />
               ) : (
                 <Play className="w-5 h-5 fill-slate-950 translate-x-0.5" />
@@ -1131,7 +784,10 @@ export const BottomPlayer: React.FC = () => {
             <SkipForward className="w-5 h-5 fill-current" />
           </button>
 
-          <PlaybackModeButton kind="repeat" className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors" />
+          <PlaybackModeButton
+            kind="repeat"
+            className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors"
+          />
         </div>
 
         {/* Progress Seekbar */}
@@ -1148,6 +804,7 @@ export const BottomPlayer: React.FC = () => {
               step={0.1}
               value={currentTime}
               onChange={handleSeek}
+              disabled={!capabilities.seek}
               style={
                 {
                   '--range-progress': `${seekProgressPercent}%`,
@@ -1165,25 +822,24 @@ export const BottomPlayer: React.FC = () => {
       <div className="hidden min-w-0 items-center justify-end gap-1.5 sm:col-start-3 sm:row-start-1 xl:flex lg:gap-2">
         {actions}
       </div>
-      {showInTabMiniPlayer && <FloatingMiniPip onClose={closeMiniPlayer} onNext={handleManualNext} onSeek={handleSeek} standalone={false} />}
-      {pipWindow && createPortal(<FloatingMiniPip onClose={closeMiniPlayer} onNext={handleManualNext} onSeek={handleSeek} standalone />, pipWindow.document.body)}
-      <dialog ref={nowPlayingRef} data-glass="now-playing" aria-label="Đang phát" onClick={event => {
-        if (event.target === event.currentTarget) nowPlayingRef.current?.close();
-      }}>
-        <div className="flex flex-col gap-5 p-6">
-          <div className="flex items-center justify-between"><h2 className="font-semibold">Đang phát</h2><button type="button" className="min-h-11 px-3" onClick={() => nowPlayingRef.current?.close()}>Đóng</button></div>
-          <div className="relative aspect-square overflow-hidden rounded-2xl"><CoverImage src={currentSong.coverUrl} sizes="(max-width: 640px) 90vw, 420px" /></div>
-          <div><h3 className="text-2xl font-bold">{currentSong.title}</h3><p>{currentSong.artist}</p></div>
-          <input className="player-range" type="range" min={0} max={duration || 30} step={0.1} value={currentTime} onChange={handleSeek} aria-label="Vị trí phát toàn màn hình" style={{ '--range-progress': seekProgressPercent + '%' } as CSSProperties} />
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <PlaybackModeButton kind="shuffle" className="grid h-11 w-11 place-items-center rounded-lg" />
-            <button className="p-3" type="button" aria-label="Bài trước" onClick={prevSong}><SkipBack /></button>
-            <button className="rounded-full bg-emerald-700 p-3 text-white" type="button" aria-label={isPlaying ? 'Tạm dừng' : 'Phát nhạc'} onClick={togglePlay}>{isPlaying ? <Pause /> : <Play />}</button>
-            <button className="p-3" type="button" aria-label="Bài tiếp theo" onClick={handleManualNext}><SkipForward /></button>
-            <PlaybackModeButton kind="repeat" className="grid h-11 w-11 place-items-center rounded-lg" />
-          </div>
-        </div>
-      </dialog>
+      {showInTabMiniPlayer && (
+        <FloatingMiniPip
+          onClose={closeMiniPlayer}
+          onNext={handleManualNext}
+          onSeek={handleSeek}
+          standalone={false}
+        />
+      )}
+      {pipWindow &&
+        createPortal(
+          <FloatingMiniPip
+            onClose={closeMiniPlayer}
+            onNext={handleManualNext}
+            onSeek={handleSeek}
+            standalone
+          />,
+          pipWindow.document.body,
+        )}
     </footer>
   );
 };

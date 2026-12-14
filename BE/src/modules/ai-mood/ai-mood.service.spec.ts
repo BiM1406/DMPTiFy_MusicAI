@@ -100,6 +100,9 @@ const MOCK_CATALOG: SongDto[] = [
   },
 ];
 
+import { INITIAL_USER } from '../../database/seed-data.js';
+import { toAuthenticatedUser } from '../auth/auth.mapper.js';
+const testAccount = toAuthenticatedUser(INITIAL_USER);
 describe('AiMoodService', () => {
   const originalFetch = globalThis.fetch;
 
@@ -145,6 +148,7 @@ describe('AiMoodService', () => {
     const mockConfig = {
       geminiApiKey,
       geminiModel: 'gemini-2.5-flash',
+      aiChat: { enabled: true },
     } as AppConfigService;
 
     const moduleRef = await Test.createTestingModule({
@@ -187,7 +191,7 @@ describe('AiMoodService', () => {
     const sadRes = await service.chat({
       message: 'Hôm nay mưa buồn, áp lực thi cử mệt mỏi quá...',
       createPlaylist: true,
-    });
+    }, DEMO_USER_ID);
     expect(sadRes.provider).toBe('fallback-engine');
     expect(sadRes.moodCode).toBe('sad');
     expect(sadRes.targetBpm).toBe(68);
@@ -200,7 +204,7 @@ describe('AiMoodService', () => {
 
     const energeticRes = await service.chat({
       message: 'Vừa hoàn thành đồ án, cần nhạc ăn mừng!',
-    });
+    }, DEMO_USER_ID);
     expect(energeticRes.moodCode).toBe('energetic');
     expect(energeticRes.targetBpm).toBe(115);
     expect(energeticRes.recommendedSongs[0].id).toBe('song-4');
@@ -208,25 +212,25 @@ describe('AiMoodService', () => {
 
     const focusRes = await service.chat({
       message: 'Đang cần tập trung cao độ để code Next.js',
-    });
+    }, DEMO_USER_ID);
     expect(focusRes.moodCode).toBe('focus');
     expect(focusRes.targetBpm).toBe(72);
     expect(focusRes.recommendedSongs[0].id).toBe('song-5');
 
     const acousticRes = await service.chat({
       message: 'Cho anh vài bài Acoustic nhẹ nhàng để ngủ',
-    });
+    }, DEMO_USER_ID);
     expect(acousticRes.moodCode).toBe('acoustic');
     expect(acousticRes.targetBpm).toBe(82);
     expect(acousticRes.recommendedSongs[0].id).toBe('song-3');
 
-    const chillRes = await controller.chat({ message: 'Nghe gì cho thư thái đầu óc nhỉ' });
+    const chillRes = await controller.chat({ message: 'Nghe gì cho thư thái đầu óc nhỉ' }, testAccount);
     expect(chillRes.success).toBe(true);
     expect(chillRes.data.moodCode).toBe('chill');
     expect(chillRes.data.targetBpm).toBe(78);
     expect(chillRes.data.recommendedSongs[0].id).toBe('song-1');
 
-    const historyRes = await controller.history();
+    const historyRes = await controller.history(testAccount);
     expect(historyRes.success).toBe(true);
     expect(historyRes.data).toHaveLength(5);
   });
@@ -265,11 +269,12 @@ describe('AiMoodService', () => {
     const res = await service.chat({
       message: 'Anh muốn tập trung hoàn thiện backend NestJS',
       createPlaylist: true,
-    });
+    }, DEMO_USER_ID);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain('gemini-2.5-flash:generateContent?key=gemini_test_key');
+    expect(url).toMatch(/gemini-2\.5-flash:generateContent$/);
+    expect(new Headers(init.headers).get('x-goog-api-key')).toBe('gemini_test_key');
     const body = JSON.parse(String(init.body)) as {
       tools: Array<{ functionDeclarations: Array<{ name: string }> }>;
     };
@@ -283,7 +288,7 @@ describe('AiMoodService', () => {
     expect(res.generatedPlaylist?.title).toBe('Gemini Deep Coding');
 
     fetchMock.mockResolvedValueOnce(new Response('Server error', { status: 503 }));
-    const fallbackRes = await service.chat({ message: 'Hôm nay trời mưa buồn quá' });
+    const fallbackRes = await service.chat({ message: 'Hôm nay trời mưa buồn quá' }, DEMO_USER_ID);
     expect(fallbackRes.provider).toBe('fallback-engine');
     expect(fallbackRes.moodCode).toBe('sad');
     expect(fallbackRes.recommendedSongs[0].id).toBe('song-2');
@@ -294,7 +299,7 @@ describe('AiMoodService', () => {
     process.env.DB_MODE = 'memory';
     const moduleRef = await Test.createTestingModule({
       imports: [AppConfigModule, DatabaseModule, AiMoodModule],
-    }).compile();
+    }).overrideProvider(GeminiClient).useValue({ analyzeMood: vi.fn().mockResolvedValue(null) }).compile();
 
     try {
       const db = moduleRef.get(DatabaseService);
@@ -304,13 +309,13 @@ describe('AiMoodService', () => {
       const chatRes = await controller.chat({
         message: 'Đang cần tập trung cao độ để code Next.js',
         createPlaylist: true,
-      });
+      }, testAccount);
       expect(chatRes.success).toBe(true);
       expect(chatRes.data.moodCode).toBe('focus');
       expect(chatRes.data.recommendedSongs[0].id).toBe('song-5');
       expect(chatRes.data.generatedPlaylist?.isAiGenerated).toBe(true);
 
-      const historyRes = await controller.history();
+      const historyRes = await controller.history(testAccount);
       expect(historyRes.success).toBe(true);
       expect(historyRes.data.length).toBeGreaterThanOrEqual(1);
     } finally {

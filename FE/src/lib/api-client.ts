@@ -70,6 +70,7 @@ export interface AiMoodChatResult {
   provider: 'gemini-2.5-flash' | 'fallback-engine';
   recommendedSongs: Song[];
   generatedPlaylist: Playlist | null;
+  conversationId?: string;
 }
 
 const DEFAULT_API_BASE_URL = 'http://localhost:3001/api';
@@ -130,7 +131,7 @@ export function getStoredAccessToken(): string | null {
   }
 }
 
-export function setStoredAccessToken(token: string | null, remember = true): void {
+export function setStoredAccessToken(token: string | null): void {
   const storage = getStorage();
   if (!storage) {
     return;
@@ -139,9 +140,7 @@ export function setStoredAccessToken(token: string | null, remember = true): voi
     const session = typeof window !== 'undefined' ? window.sessionStorage : null;
     session?.removeItem(ACCESS_TOKEN_STORAGE_KEY);
     storage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
-    if (token && token.trim() && remember) {
-      storage.setItem(ACCESS_TOKEN_STORAGE_KEY, token.trim());
-    } else if (token && token.trim()) {
+    if (token && token.trim()) {
       session?.setItem(ACCESS_TOKEN_STORAGE_KEY, token.trim());
     }
   } catch {
@@ -183,10 +182,11 @@ function buildSongsPath(params?: FetchSongsParams): string {
 async function requestApiDetailed<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH';
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     timeoutMs?: number;
+    headers?: Record<string, string>;
   } = {},
 ): Promise<ApiMutationResult<T>> {
   if (typeof fetch !== 'function') {
@@ -214,6 +214,7 @@ async function requestApiDetailed<T>(
   try {
     const headers: Record<string, string> = {
       ...getOptionalAuthHeaders(),
+      ...options.headers,
     };
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -222,6 +223,7 @@ async function requestApiDetailed<T>(
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       method: options.method ?? 'GET',
       headers,
+      credentials: 'include',
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       ...(controller ? { signal: controller.signal } : {}),
     });
@@ -263,10 +265,11 @@ async function requestApiDetailed<T>(
 async function requestApi<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PATCH';
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     timeoutMs?: number;
+    headers?: Record<string, string>;
   } = {},
 ): Promise<T | null> {
   const result = await requestApiDetailed<T>(path, options);
@@ -282,6 +285,12 @@ export async function fetchSongs(
   });
   return Array.isArray(data) ? data : null;
 }
+
+export const fetchCatalogStatus = (signal?: AbortSignal) =>
+  requestApiDetailed<Song[]>('/v1/songs', { signal });
+
+export const fetchPlaylistStatus = (signal?: AbortSignal) =>
+  requestApiDetailed<Playlist[]>('/v1/playlists', { signal });
 
 export async function fetchCharts(
   signal?: AbortSignal,
@@ -325,24 +334,58 @@ export async function resolveEmbeddableSong(
   );
 }
 
-export async function recordSongPlay(songId: string): Promise<Song | null> {
+export async function recordSongPlay(songId: string, requestKey: string) {
   if (!songId.trim()) {
     return null;
   }
-  return requestApi<Song>(`/v1/songs/${encodeURIComponent(songId)}/play`, {
-    method: 'POST',
+  return requestApi<{ id: string; thresholdSeconds: number; qualified: boolean }>(`/v1/songs/${encodeURIComponent(songId)}/play`, {
+    method: 'POST', body: { requestKey }, headers: guestHeaders(),
   });
 }
 
+let guestId: string | null = null;
+function guestHeaders() {
+  if (typeof window !== 'undefined' && typeof globalThis.crypto?.randomUUID === 'function') {
+    try {
+      guestId ??= window.sessionStorage.getItem('dmptify-listening-guest') || globalThis.crypto.randomUUID();
+      window.sessionStorage.setItem('dmptify-listening-guest', guestId);
+    } catch { guestId ??= globalThis.crypto.randomUUID(); }
+  }
+  return guestId ? { 'X-Guest-Id': guestId } : undefined;
+}
+
+export const completeListening = (id: string, listenedSeconds: number) =>
+  requestApiDetailed<{ qualified: boolean }>(`/v1/listening/${encodeURIComponent(id)}/complete`, {
+    method: 'POST', body: { listenedSeconds }, headers: guestHeaders(),
+  });
+
+export interface PlaybackPreferencesDto {
+  volume: number;
+  mode: 'NORMAL' | 'SHUFFLE' | 'REPEAT_ALL' | 'REPEAT_ONE';
+  crossfadeEnabled: boolean;
+  crossfadeDuration: number;
+}
+
+export const fetchPlaybackPreferences = () => requestApi<PlaybackPreferencesDto>('/v1/users/me/playback-preferences');
+export const savePlaybackPreferences = (body: PlaybackPreferencesDto) =>
+  requestApiDetailed<PlaybackPreferencesDto>('/v1/users/me/playback-preferences', { method: 'PATCH', body });
+export const fetchListeningHistory = (cursor?: string) =>
+  requestApi<{ items: { id: string; songId: string; qualifiedAt: string; song: { title: string; artist: string } }[]; nextCursor: string | null }>(
+    '/v1/listening/history' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+  );
+export const createVipCheckout = () =>
+  requestApiDetailed<{ paymentUrl: string; txnRef: string }>('/v1/payments/vnpay/create-url', { method: 'POST', body: {} });
+
 export async function toggleSongLike(
   songId: string,
+  liked?: boolean,
 ): Promise<ToggleSongLikeResult | null> {
   if (!songId.trim()) {
     return null;
   }
   return requestApi<ToggleSongLikeResult>(
     `/v1/songs/${encodeURIComponent(songId)}/like`,
-    { method: 'POST' },
+    liked === undefined ? { method: 'POST' } : { method: 'PUT', body: { liked } },
   );
 }
 
@@ -365,9 +408,19 @@ export async function createBackendPlaylist(
   });
 }
 
+export const updateBackendPlaylist = (playlist: Playlist, songIds: string[]) =>
+  requestApiDetailed<Playlist>(`/v1/playlists/${encodeURIComponent(playlist.id)}/songs`, {
+    method: 'PATCH', body: { songIds, revision: playlist.revision },
+  });
+
+export const updatePlaylistVisibility = (playlist: Playlist, isPublic: boolean) =>
+  requestApiDetailed<Playlist>(`/v1/playlists/${encodeURIComponent(playlist.id)}/visibility`, {
+    method: 'PATCH', body: { visibility: isPublic ? 'PUBLIC' : 'PRIVATE' },
+  });
+
 export async function sendAiMoodChat(
   message: string,
-  options?: { createPlaylist?: boolean; signal?: AbortSignal },
+  options?: { createPlaylist?: boolean; signal?: AbortSignal; conversationId?: string },
 ): Promise<AiMoodChatResult | null> {
   const trimmed = message.trim();
   if (!trimmed) {
@@ -377,6 +430,7 @@ export async function sendAiMoodChat(
     method: 'POST',
     body: {
       message: trimmed,
+      conversationId: options?.conversationId,
       ...(options?.createPlaylist !== undefined
         ? { createPlaylist: options.createPlaylist }
         : {}),
@@ -385,6 +439,15 @@ export async function sendAiMoodChat(
     timeoutMs: 10000,
   });
 }
+
+export interface ConversationDto { id: string; title: string; }
+export const fetchConversations = () => requestApi<ConversationDto[]>('/v1/ai/conversations');
+export const fetchConversation = (id: string) =>
+  requestApi<ConversationDto & { turns: { id: string; userMessage: string; aiReply: string; detectedMood: string; targetBpm: number }[] }>(
+    `/v1/ai/conversations/${encodeURIComponent(id)}`,
+  );
+export const deleteConversation = (id: string) =>
+  requestApiDetailed<{ deleted: boolean }>(`/v1/ai/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export async function loginAccount(input: {
   rememberMe?: boolean;
@@ -450,11 +513,10 @@ export async function loginWithGoogleToken(
 export async function fetchCurrentUserDetailed(
   signal?: AbortSignal,
 ): Promise<ApiMutationResult<AuthUser>> {
-  if (!getStoredAccessToken()) {
-    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
-  }
   return requestApiDetailed<AuthUser>('/v1/auth/me', { signal });
 }
+
+export const logoutAccount = () => requestApiDetailed<{ revoked: boolean }>('/v1/auth/logout', { method: 'POST' });
 
 export async function fetchCurrentUser(
   signal?: AbortSignal,
@@ -479,6 +541,7 @@ export interface JamReactionDto {
 }
 
 export interface JamRoomDto {
+  revision?: number;
   id: string;
   code: string;
   hostId: string;
@@ -540,15 +603,17 @@ export async function leaveJamRoomApi(
   );
 }
 
-export async function sendJamActionApi(
-  code: string,
-  action: {
+export interface JamActionPayload {
     type: string;
     time?: number;
     song?: Song;
     emoji?: string;
     senderName?: string;
-  },
+}
+
+export async function sendJamActionApi(
+  code: string,
+  action: JamActionPayload,
   memberId?: string,
 ): Promise<ApiMutationResult<JamRoomDto>> {
   return requestApiDetailed<JamRoomDto>(
@@ -558,4 +623,101 @@ export async function sendJamActionApi(
       body: { action, memberId },
     },
   );
+}
+
+export interface YouTubeTrackDto {
+  id: string;
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  thumbnailUrl: string;
+  durationSeconds: number;
+  embeddable: boolean;
+  available: boolean;
+  publishedAt: string;
+  sourceType: 'native-audio' | 'licensed-audio' | 'youtube-video' | 'metadata-only' | 'unavailable';
+  playableDirect: boolean;
+  youtubeUrl: string;
+}
+
+export type YouTubeSearchResult =
+  | {
+      ok: true;
+      items: Song[];
+      nextPageToken: string | null;
+      totalResults: number;
+    }
+  | {
+      ok: false;
+      error: string;
+      code?: string;
+    };
+
+export function mapYouTubeTrackToSong(track: YouTubeTrackDto): Song {
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.channelTitle,
+    album: '',
+    duration: track.durationSeconds,
+    audioUrl: track.youtubeUrl,
+    youtubeVideoId: track.videoId,
+    coverUrl: track.thumbnailUrl,
+    mood: 'chill',
+    moodLabel: 'YouTube',
+    bpm: 0,
+  };
+}
+
+export async function searchYouTubeMusic(params: {
+  q: string;
+  pageToken?: string;
+  maxResults?: number;
+  signal?: AbortSignal;
+}): Promise<YouTubeSearchResult> {
+  if (typeof fetch !== 'function') {
+    return { ok: false, error: 'Trình duyệt không hỗ trợ tìm kiếm trực tuyến.' };
+  }
+  const search = new URLSearchParams();
+  search.set('q', params.q);
+  if (params.pageToken) search.set('pageToken', params.pageToken);
+  if (params.maxResults) search.set('maxResults', String(params.maxResults));
+
+  try {
+    const response = await fetch(`${getApiBaseUrl()}/v1/music/search?${search.toString()}`, {
+      method: 'GET',
+      credentials: 'omit',
+      headers: { Accept: 'application/json' },
+      signal: params.signal,
+    });
+    const payload = (await response.json().catch(() => null)) as {
+      success?: boolean;
+      data?: YouTubeTrackDto[];
+      meta?: { nextPageToken?: string | null; totalResults?: number };
+      error?: { message?: string; code?: string };
+    } | null;
+
+    if (!response.ok || !payload?.success || !Array.isArray(payload.data)) {
+      return {
+        ok: false,
+        error: payload?.error?.message ?? 'Không thể tìm kiếm bài hát trên YouTube.',
+        code: payload?.error?.code,
+      };
+    }
+
+    return {
+      ok: true,
+      items: payload.data.map(mapYouTubeTrackToSong),
+      nextPageToken: payload.meta?.nextPageToken ?? null,
+      totalResults: payload.meta?.totalResults ?? payload.data.length,
+    };
+  } catch (error) {
+    if (params.signal?.aborted) {
+      throw error;
+    }
+    return {
+      ok: false,
+      error: 'Không thể kết nối máy chủ để tìm kiếm trên YouTube.',
+    };
+  }
 }

@@ -116,6 +116,12 @@ export class JamService {
     const room = this.getRoom(codeOrId);
     if (!room) return null;
 
+    this.applyAction(room, action);
+    this.notifyRoom(room);
+    return room;
+  }
+
+  applyAction(room: JamRoom, action: JamActionPayload): void {
     const now = Date.now();
     switch (action.type) {
       case 'PLAY':
@@ -161,8 +167,6 @@ export class JamService {
     }
 
     room.lastUpdated = now;
-    this.notifyRoom(room);
-    return room;
   }
 
   public getRoomStream(codeOrId: string): Observable<MessageEvent> {

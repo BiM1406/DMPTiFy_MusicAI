@@ -24,6 +24,10 @@ function loadStore(entry = 'src/store/useAudioStore.ts', globals = {}) {
     return exports;
   }
   const loaded = load(entry);
+  if (loaded.useAudioStore) {
+    const { MOCK_SONGS } = load('tests/fixtures/mock-songs.ts');
+    loaded.useAudioStore.getState().hydrateFromBackend({ songs: MOCK_SONGS, playlists: [] });
+  }
   return loaded.useAudioStore ?? loaded.useThemeStore ?? loaded;
 }
 
@@ -33,6 +37,34 @@ test('repeat off stops a one-song queue', () => {
   s.setState({ queue: [song], currentSong: song, isPlaying: true });
   s.getState().nextSong('ended');
   assert.equal(s.getState().isPlaying, false);
+});
+
+test('catalog refresh keeps paused progress and replaces stale tracks without clearing guest playlists', () => {
+  const store = loadStore();
+  const [first, current, next] = store.getState().catalog;
+  store.getState().playSong(current);
+  store.setState({ currentTime: 37, isPlaying: false });
+  store.getState().hydrateFromBackend({ songs: [first, { ...current, liked: true }, next], playlists: [] });
+  assert.equal(store.getState().currentTime, 37);
+  assert.equal(store.getState().currentSong.liked, true);
+  assert.equal(store.getState().isPlaying, false);
+
+  const retired = 'dev-audio-1';
+  const playlist = { id: 'local-recovery', title: 'Saved', songIds: [retired, next.id], coverUrl: '' };
+  store.setState({ currentSong: { ...first, id: retired }, isPlaying: true, guestPlaylists: [playlist] });
+  const unavailable = { ...first, audioUrl: '', youtubeVideoId: undefined };
+  store.getState().hydrateFromBackend({ songs: [unavailable, next], playlists: [] });
+  assert.equal(store.getState().currentSong.id, next.id);
+  assert.equal(store.getState().currentTime, 0);
+  assert.equal(store.getState().isPlaying, false);
+  assert.equal(store.getState().playlists[0].songIds.join(','), next.id);
+  assert.equal(store.getState().guestPlaylists[0].songIds[0], retired);
+  store.getState().playSong(unavailable);
+  assert.equal(store.getState().isPlaying, false);
+  assert.ok(store.getState().playbackError);
+  store.getState().nextSong();
+  assert.equal(store.getState().currentSong.id, next.id);
+  assert.equal(store.getState().isPlaying, true);
 });
 
 test('playback controls are exclusive and preserve playback position and the original queue', () => {

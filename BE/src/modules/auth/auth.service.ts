@@ -119,4 +119,8 @@ export class AuthService {
     }
     return toAuthenticatedUser(userRecord);
   }
+
+  async logout(userId: string): Promise<void> {
+    await this.database.revokeSessions(userId);
+  }
 }

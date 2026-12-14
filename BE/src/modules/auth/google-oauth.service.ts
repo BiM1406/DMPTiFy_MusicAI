@@ -68,7 +68,7 @@ export class GoogleOAuthService {
     let response: Response;
     try {
       const endpoint = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(trimmed)}`;
-      response = await fetch(endpoint);
+      response = await fetch(endpoint, { signal: AbortSignal.timeout(5000) });
     } catch {
       throw new UnauthorizedException('Failed to reach Google token verification service');
     }

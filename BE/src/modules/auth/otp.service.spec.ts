@@ -1,3 +1,4 @@
+import { AppConfigService } from '../../config/env.config.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import type { AuthOtpChallenge } from '@prisma/client';
@@ -43,7 +44,8 @@ describe('Email OTP', () => {
     };
     const database = { authDatabase: async () => ({ ...db, $transaction: async (fn: (client: typeof db) => unknown) => fn(db) }) };
     const mail = { assertConfigured: () => undefined, sendOtp, passwordChanged: notify };
-    service = new OtpService(database as unknown as DatabaseService, new PasswordService(), mail as unknown as AuthMailService);
+    service = new OtpService(database as unknown as DatabaseService, new PasswordService(), mail as unknown as AuthMailService,
+      AppConfigService.fromRawEnv({ NODE_ENV: 'test', OTP_SECRET: process.env.OTP_SECRET }));
   });
 
   afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });

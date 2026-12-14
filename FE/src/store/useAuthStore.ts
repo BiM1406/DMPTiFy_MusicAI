@@ -2,13 +2,10 @@
 
 import { create } from 'zustand';
 import {
-  fetchCharts,
   fetchCurrentUserDetailed,
-  fetchPlaylists,
-  fetchSongs,
-  getStoredAccessToken,
   loginAccount,
   loginWithGoogleToken,
+  logoutAccount,
   registerAccount,
   setStoredAccessToken,
   type AuthUser,
@@ -17,32 +14,8 @@ import { useAudioStore } from './useAudioStore';
 
 export type AuthModalMode = 'login' | 'register';
 
-const DEFAULT_GOOGLE_SANDBOX_TOKEN =
-  'mock-google:dat.nguyen@dtu.edu.vn:Nguyễn Tuấn Đạt';
-
-async function refreshLibraryAfterAuth(): Promise<void> {
-  if (typeof fetch !== 'function') {
-    return;
-  }
-  const requestedToken = getStoredAccessToken();
-  const [songs, charts, playlists] = await Promise.all([
-    fetchSongs(),
-    fetchCharts(),
-    fetchPlaylists(),
-  ]);
-  if (requestedToken === getStoredAccessToken() && songs && songs.length > 0) {
-    const currentPlaylists = useAudioStore.getState().playlists;
-    useAudioStore.getState().hydrateFromBackend({
-      songs,
-      playlists: playlists ?? currentPlaylists,
-      charts: charts ?? undefined,
-      preservePlayback: true,
-    });
-  }
-}
-
 interface AuthStore {
-  acceptSession: (accessToken: string, user: AuthUser, remember: boolean) => void;
+  acceptSession: (user: AuthUser) => void;
   user: AuthUser | null;
   isAuthModalOpen: boolean;
   authMode: AuthModalMode;
@@ -56,14 +29,14 @@ interface AuthStore {
   login: (email: string, password: string) => Promise<boolean>;
   register: (fullName: string, email: string, password: string) => Promise<boolean>;
   loginWithGoogle: (idToken?: string) => Promise<boolean>;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
-export const useAuthStore = create<AuthStore>((set) => ({
-  acceptSession: (accessToken, user, remember) => {
-    setStoredAccessToken(accessToken, remember);
+export const useAuthStore = create<AuthStore>((set, get) => ({
+  acceptSession: (user) => {
+    setStoredAccessToken(null);
+    useAudioStore.getState().setLibraryOwner(user.id);
     set({ user });
-    void refreshLibraryAfterAuth();
   },
   user: null,
   isAuthModalOpen: false,
@@ -81,20 +54,18 @@ export const useAuthStore = create<AuthStore>((set) => ({
   clearAuthError: () => set({ authError: null }),
 
   hydrateAuth: async (signal) => {
-    const token = getStoredAccessToken();
-    if (!token) {
-      set({ user: null });
-      return null;
-    }
-
+    const identity = get().user;
+    setStoredAccessToken(null);
     const res = await fetchCurrentUserDetailed(signal);
+    if (signal?.aborted || get().user !== identity) return get().user;
     if (res.ok) {
-      set({ user: res.data });
+      get().acceptSession(res.data);
       return res.data;
     }
 
     if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 404) {
       setStoredAccessToken(null);
+      useAudioStore.getState().setLibraryOwner(null);
       set({ user: null });
     }
     return null;
@@ -108,14 +79,13 @@ export const useAuthStore = create<AuthStore>((set) => ({
       return false;
     }
 
-    setStoredAccessToken(res.data.accessToken);
+    get().acceptSession(res.data.user);
     set({
       user: res.data.user,
       isAuthModalOpen: false,
       isSubmitting: false,
       authError: null,
     });
-    void refreshLibraryAfterAuth();
     return true;
   },
 
@@ -127,39 +97,40 @@ export const useAuthStore = create<AuthStore>((set) => ({
       return false;
     }
 
-    setStoredAccessToken(res.data.accessToken);
-    set({
-      user: res.data.user,
-      isAuthModalOpen: false,
-      isSubmitting: false,
-      authError: null,
-    });
-    void refreshLibraryAfterAuth();
-    return true;
+    set({ isSubmitting: false, authError: 'Hãy xác thực email qua cổng đăng ký.' });
+    return false;
   },
 
   loginWithGoogle: async (idToken) => {
     set({ isSubmitting: true, authError: null });
-    const res = await loginWithGoogleToken(idToken ?? DEFAULT_GOOGLE_SANDBOX_TOKEN);
+    if (!idToken) {
+      set({ isSubmitting: false, authError: 'Google Identity chưa được cấu hình.' });
+      return false;
+    }
+    const res = await loginWithGoogleToken(idToken);
     if (!res.ok) {
       set({ isSubmitting: false, authError: res.error });
       return false;
     }
 
-    setStoredAccessToken(res.data.accessToken);
+    get().acceptSession(res.data.user);
     set({
       user: res.data.user,
       isAuthModalOpen: false,
       isSubmitting: false,
       authError: null,
     });
-    void refreshLibraryAfterAuth();
     return true;
   },
 
-  logout: () => {
+  logout: async () => {
+    const result = await logoutAccount();
+    if (!result.ok && result.statusCode !== 401) {
+      useAudioStore.getState().setDataError(result.error);
+      return;
+    }
     setStoredAccessToken(null);
+    useAudioStore.getState().setLibraryOwner(null);
     set({ user: null, authError: null });
-    void refreshLibraryAfterAuth();
   },
 }));

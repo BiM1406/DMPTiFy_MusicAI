@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Ellipsis, LoaderCircle, LogIn, LogOut, Menu, MessageCircle, PictureInPicture2, Search, User, Users, X } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -8,6 +8,7 @@ import { useJamStore } from '../../store/useJamStore';
 import { useOpenAuth } from '../auth/useOpenAuth';
 import { Popover } from '../common/Popover';
 import { ThemeChoices, ThemeSwitcher } from './ThemeSwitcher';
+import { createVipCheckout, fetchListeningHistory } from '../../lib/api-client';
 import './discovery.css';
 
 export function TopNav({ onMenuClick }: { onMenuClick: () => void }) {
@@ -23,6 +24,7 @@ export function TopNav({ onMenuClick }: { onMenuClick: () => void }) {
   const logout = useAuthStore(s => s.logout);
   const jamRoom = useJamStore(s => s.room);
   const openJamModal = useJamStore(s => s.openModal);
+  const setDataError = useAudioStore(s => s.setDataError);
   const actions = [
     { label: 'Trợ lý AI', Icon: MessageCircle, run: toggleAiDrawer, active: isAiDrawerOpen },
     { label: 'Trình phát thu nhỏ', Icon: PictureInPicture2, run: () => window.dispatchEvent(new Event('dmptify:mini-player')), disabled: !hasSong },
@@ -55,11 +57,40 @@ export function TopNav({ onMenuClick }: { onMenuClick: () => void }) {
       {user ? <Popover label="Tài khoản của tôi" className="header-action account-action" trigger={<User size={18} />}>
         {close => <div className="header-menu-group account-menu">
           <div><strong>{user.fullName}</strong><span>{user.email}</span><span>{user.planTier}</span></div>
-          <button type="button" onClick={() => { close(); logout(); }}><LogOut size={16} />Đăng xuất</button>
+          <AccountActions key={user.id} onError={setDataError} />
+          <button type="button" onClick={() => { close(); void logout(); }}><LogOut size={16} />Đăng xuất</button>
         </div>}
       </Popover> : <button type="button" className="login-action" title="Đăng nhập" aria-label="Đăng nhập" onClick={() => openAuthModal('login')}>
         <LogIn size={17} /><span>Đăng nhập</span>
       </button>}
     </div>
   </header>;
+}
+
+function AccountActions({ onError }: { onError: (message: string) => void }) {
+  const [history, setHistory] = useState<Awaited<ReturnType<typeof fetchListeningHistory>>>(null);
+  const [busy, setBusy] = useState(false);
+  async function viewHistory(cursor?: string) {
+    setBusy(true);
+    const result = await fetchListeningHistory(cursor);
+    setBusy(false);
+    if (!result) { onError('Không tải được lịch sử nghe.'); return; }
+    setHistory(previous => cursor && previous ? { ...result, items: [...previous.items, ...result.items] } : result);
+  }
+  async function checkout() {
+    setBusy(true);
+    const result = await createVipCheckout();
+    setBusy(false);
+    if (!result.ok) { onError(result.error); return; }
+    const url = new URL(result.data.paymentUrl);
+    if (url.protocol !== 'https:') { onError('Địa chỉ thanh toán không hợp lệ.'); return; }
+    window.location.assign(url.href);
+  }
+  return <>
+    <button type="button" disabled={busy} onClick={() => void viewHistory()}>Lịch sử nghe</button>
+    {history && (history.items.length ? <ul>{history.items.map(item => <li key={item.id}>{item.song.title}</li>)}</ul>
+      : <p>Chưa có lượt nghe đủ điều kiện.</p>)}
+    {history?.nextCursor && <button type="button" disabled={busy} onClick={() => void viewHistory(history.nextCursor ?? undefined)}>Xem thêm</button>}
+    <button type="button" disabled={busy} onClick={() => void checkout()}>Nâng cấp VIP qua VNPay</button>
+  </>;
 }

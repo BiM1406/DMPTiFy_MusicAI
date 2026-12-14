@@ -1,9 +1,13 @@
 ﻿'use client';
 
 import React from 'react';
-import { Play, Pause, MessageCircle, Music2, SearchX, RotateCcw, LoaderCircle } from 'lucide-react';
+import { Play, Pause, MessageCircle, Music2, SearchX, RotateCcw, LoaderCircle, CircleAlert } from 'lucide-react';
+import type { CatalogStatus } from '../../hooks/useBackendSync';
 import { useAudioStore } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
+import { loadMoreYouTubeSearch } from '../../hooks/useLiveSongSearch';
+import { canPlaySong, canPlayYouTubeVideo } from '../../lib/playback-source';
+import { getYouTubePlaybackAdapter } from '../../lib/youtube-playback-adapter';
 import { Song } from '../../types/music';
 import { CoverImage } from '../common/CoverImage';
 
@@ -23,7 +27,14 @@ function normalizeViSearch(value: string): string {
     .toLowerCase();
 }
 
-export const MainContent: React.FC = () => {
+interface MainContentProps {
+  status: CatalogStatus;
+  showcase: boolean;
+  retry: () => void;
+  actionError: string | null;
+}
+
+export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retry, actionError }) => {
   const listener = useAuthStore(state => state.user?.fullName);
   const trends = useAudioStore(state => state.chartsCatalog);
   const [recent, setRecent] = React.useState<Song[]>([]);
@@ -35,6 +46,7 @@ export const MainContent: React.FC = () => {
   }), []);
   // Use granular selectors to prevent re-renders on audio timeUpdate
   const currentSong = useAudioStore((s) => s.currentSong);
+  const ytPlayerState = useAudioStore((s) => s.ytPlayerState);
   const catalog = useAudioStore((s) => s.catalog);
   const queue = useAudioStore((s) => s.queue);
   const isPlaying = useAudioStore((s) => s.isPlaying);
@@ -49,10 +61,16 @@ export const MainContent: React.FC = () => {
   const playlists = useAudioStore(s => s.playlists);
   const selectPlaylist = useAudioStore(s => s.selectPlaylist);
   const activePlaylistId = useAudioStore(s => s.activePlaylistId);
+  const owner = useAudioStore(s => s.libraryOwner);
+  const savePlaylistSongs = useAudioStore(s => s.savePlaylistSongs);
+  const setPlaylistVisibility = useAudioStore(s => s.setPlaylistVisibility);
+  const activePlaylist = playlists.find(playlist => playlist.id === activePlaylistId);
   const view = useAudioStore(s => s.view);
-  const setView = useAudioStore(s => s.setView);
   const isSearchingRemote = useAudioStore((s) => s.isSearchingRemote);
+  const isLoadingMoreRemote = useAudioStore((s) => s.isLoadingMoreRemote);
   const remoteSearchResults = useAudioStore((s) => s.remoteSearchResults);
+  const remoteSearchError = useAudioStore((s) => s.remoteSearchError);
+  const remoteNextPageToken = useAudioStore((s) => s.remoteNextPageToken);
 
   // Filter songs based on mood and accent-insensitive Vietnamese search query
   const rawQueryLower = searchQuery.toLowerCase();
@@ -107,25 +125,90 @@ export const MainContent: React.FC = () => {
   const handleResetFilters = () => {
     resetFilters();
   };
+  const playable = queue.find(song => canPlaySong(song));
+  const isYtTrack = canPlayYouTubeVideo(currentSong);
+  const showHeroYouTube =
+    isYtTrack &&
+    (isPlaying ||
+      ytPlayerState === 'LOADING' ||
+      ytPlayerState === 'BUFFERING' ||
+      ytPlayerState === 'PLAYING' ||
+      ytPlayerState === 'PAUSED');
+  const showHeroSection = (view === 'discover' && !activePlaylistId) || showHeroYouTube;
+
+  const attachHeroYoutubeHost = React.useCallback((node: HTMLDivElement | null) => {
+    if (node) {
+      getYouTubePlaybackAdapter().attachHost(node);
+    }
+  }, []);
+  const rankingUnavailable = showcase && view === 'charts';
+  const waitingForCatalog = status === 'loading' && !catalog.length;
+  const catalogFailed = status === 'unavailable' || status === 'error';
+  const canShowTracks = !rankingUnavailable && !waitingForCatalog && (!catalogFailed || displayedSongs.length > 0);
 
   return (
     <main id="main-content" tabIndex={-1} aria-label="Thư viện âm nhạc" className="flex-1 overflow-y-auto min-h-0 spotify-scroll catalog-feed flex flex-col">
       <h1 className="sr-only">{activePlaylistId ? playlists.find(p => p.id === activePlaylistId)?.title : view === 'library' ? 'Thư viện' : view === 'charts' ? 'Bảng xếp hạng' : 'Khám phá âm nhạc'}</h1>
-      {/* Hero Banner Section */}
-      {view === 'discover' && !activePlaylistId && <section className="catalog-hero">
+      {(status === 'loading' || catalogFailed || rankingUnavailable) && <div className="library-status" role={catalogFailed ? 'alert' : 'status'}>
+        {status === 'loading' ? <LoaderCircle className="animate-spin" size={20} /> : <CircleAlert size={20} />}
+        <div>
+          <strong>{status === 'loading' ? 'Đang tải thư viện…' : rankingUnavailable ? 'Chưa có bảng xếp hạng' :
+            status === 'error' ? 'Không tải được dữ liệu thư viện' : 'Thư viện tạm thời không khả dụng'}</strong>
+          {status !== 'loading' && <p>{rankingUnavailable ? 'Danh mục hiện có chỉ dùng để khám phá. Bảng xếp hạng cần dữ liệu lượt nghe.' :
+            'Bạn vẫn có thể trò chuyện với DMPTiFy AI trong lúc chờ kết nối thư viện.'}</p>}
+        </div>
+        {catalogFailed && <button type="button" onClick={retry}><RotateCcw size={16} /> Thử lại</button>}
+      </div>}
+      {actionError && actionError !== 'Không tải được thư viện từ máy chủ.' &&
+        <p className="library-status" role="alert"><CircleAlert size={20} />{actionError}</p>}
+      {/* Hero Banner Section (hosts official YouTube IFrame Player when playing YouTube) */}
+      {showHeroSection && <section className="catalog-hero" data-video-active={showHeroYouTube || undefined}>
         <div className="catalog-hero-copy">
           {listener && <p>Xin chào, {listener}</p>}
           <h2>Âm nhạc chạm tới <em>tâm trạng của bạn</em></h2>
-          <p>Chọn tâm trạng hoặc trò chuyện cùng trợ lý AI để tìm nhạc cho hôm nay.</p>
+          <p>{showHeroYouTube && currentSong
+            ? `Đang mở trình phát YouTube chính thức: ${currentSong.title} — ${currentSong.artist}`
+            : 'Chọn tâm trạng hoặc trò chuyện cùng trợ lý AI để tìm nhạc cho hôm nay.'}</p>
           <div className="catalog-hero-actions">
-            <button type="button" disabled={!queue.length} onClick={() => queue[0] && handlePlaySong(queue[0])}>
-              {isPlaying && currentSong?.id === queue[0]?.id ? <Pause size={16} /> : <Play size={16} />}
-              {isPlaying && currentSong?.id === queue[0]?.id ? 'Tạm dừng' : 'Phát nhạc'}
+            <button
+              type="button"
+              disabled={!playable && !canPlaySong(currentSong)}
+              onClick={() => {
+                const target = showHeroYouTube && currentSong ? currentSong : playable;
+                if (target) handlePlaySong(target);
+              }}
+            >
+              {isPlaying && (showHeroYouTube || currentSong?.id === playable?.id) ? <Pause size={16} /> : <Play size={16} />}
+              {isPlaying && (showHeroYouTube || currentSong?.id === playable?.id) ? 'Tạm dừng' : 'Phát nhạc'}
             </button>
             <button type="button" onClick={toggleAiDrawer}><MessageCircle size={16} />Trò chuyện</button>
+            {showHeroYouTube && !isPlaying && (
+              <button
+                type="button"
+                onClick={() => {
+                  getYouTubePlaybackAdapter().stopVideo();
+                  useAudioStore.getState().setYtPlayerState('IDLE');
+                }}
+              >
+                Thu về đĩa Vinyl
+              </button>
+            )}
           </div>
+          {!playable && !canPlaySong(currentSong) && <p>Chưa có bài hát có nguồn phát khả dụng.</p>}
         </div>
-        <div className="hero-vinyl" aria-hidden="true"><div><CoverImage src={currentSong?.coverUrl} sizes="80px" /></div></div>
+        <div className="hero-media">
+          <div
+            ref={attachHeroYoutubeHost}
+            className="hero-youtube-stage"
+            data-testid="hero-youtube-stage"
+            hidden={!showHeroYouTube}
+          />
+          {!showHeroYouTube && (
+            <div className="hero-vinyl" aria-hidden="true">
+              <div><CoverImage src={currentSong?.coverUrl} sizes="80px" /></div>
+            </div>
+          )}
+        </div>
       </section>}
       {view === 'discover' && !activePlaylistId && <div className="catalog-moods" role="group" aria-label="Lọc tâm trạng">
         {moodChoices.map(([id, label]) => <button type="button" key={id} aria-pressed={selectedMood === id}
@@ -133,7 +216,7 @@ export const MainContent: React.FC = () => {
       </div>}
 
       {/* Featured Tracks Section */}
-      <section className="flex flex-col gap-4">
+      {canShowTracks && <section className="flex flex-col gap-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Music2 className="w-5 h-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
@@ -146,6 +229,28 @@ export const MainContent: React.FC = () => {
           </span>
         </div>
 
+        {activePlaylist && owner && activePlaylist.userId === owner && <details>
+          <summary>Chỉnh sửa danh sách phát</summary>
+          <button type="button" onClick={() => void setPlaylistVisibility(activePlaylist, !activePlaylist.isPublic)}>
+            {activePlaylist.isPublic ? 'Chuyển sang riêng tư' : 'Công khai danh sách'}
+          </button>
+          <select aria-label="Thêm bài vào danh sách" value="" onChange={event => {
+            if (event.target.value) void savePlaylistSongs(activePlaylist, [...activePlaylist.songIds, event.target.value]);
+          }}>
+            <option value="">Thêm bài hát</option>
+            {catalog.filter(song => !activePlaylist.songIds.includes(song.id)).map(song =>
+              <option key={song.id} value={song.id}>{song.title}</option>)}
+          </select>
+          <ol>{activePlaylist.songIds.map((id, index) => <li key={id}>
+            {catalog.find(song => song.id === id)?.title ?? id}{' '}
+            <button type="button" disabled={index === 0} onClick={() => {
+              const reordered = [...activePlaylist.songIds];
+              [reordered[index - 1], reordered[index]] = [reordered[index], reordered[index - 1]];
+              void savePlaylistSongs(activePlaylist, reordered);
+            }}>Lên</button>{' '}
+            <button type="button" onClick={() => void savePlaylistSongs(activePlaylist, activePlaylist.songIds.filter(songId => songId !== id))}>Xóa</button>
+          </li>)}</ol>
+        </details>}
         {/* Searching or Empty State when no songs match search/mood */}
         {isSearchingRemote && displayedSongs.length === 0 ? (
           <div
@@ -165,6 +270,23 @@ export const MainContent: React.FC = () => {
               </p>
             </div>
           </div>
+        ) : remoteSearchError && displayedSongs.length === 0 ? (
+          <div
+            role="alert"
+            className="bg-surface-card rounded-2xl p-8 sm:p-12 flex flex-col items-center justify-center text-center gap-4 border border-dashed border-border-hairline"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-surface-raised flex items-center justify-center text-rose-500">
+              <CircleAlert className="w-7 h-7" />
+            </div>
+            <div className="flex flex-col gap-1 max-w-sm">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Không thể tìm kiếm trên YouTube
+              </h3>
+              <p className="text-sm text-slate-600 dark:text-slate-400 [overflow-wrap:anywhere]">
+                {remoteSearchError}
+              </p>
+            </div>
+          </div>
         ) : displayedSongs.length === 0 ? (
           <div className="bg-surface-card rounded-2xl p-8 sm:p-12 flex flex-col items-center justify-center text-center gap-4 border border-dashed border-border-hairline">
             <div className="w-14 h-14 rounded-2xl bg-surface-raised flex items-center justify-center text-slate-500 dark:text-slate-400">
@@ -172,20 +294,22 @@ export const MainContent: React.FC = () => {
             </div>
             <div className="flex flex-col gap-1 max-w-sm">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {queue.length === 0 ? view === 'library' ? 'Chưa có bài hát yêu thích' : 'Danh sách phát đang trống' : 'Không tìm thấy bài hát phù hợp'}
+                {trimmedQuery || selectedMood !== 'all' ? 'Không tìm thấy bài hát phù hợp' : view === 'library'
+                  ? 'Chưa có bài hát yêu thích' : activePlaylistId ? 'Danh sách phát đang trống' : 'Thư viện chưa có bài hát'}
               </h3>
               <p className="text-sm text-slate-600 dark:text-slate-400 [overflow-wrap:anywhere]">
-                {queue.length === 0 ? view === 'library' ? 'Bấm biểu tượng trái tim trên một bài hát để lưu vào Thư viện.' : 'Khám phá thư viện để chọn bài hát bạn muốn nghe.' : `Không có kết quả cho “${searchQuery}” và bộ lọc tâm trạng hiện tại.`}
+                {trimmedQuery || selectedMood !== 'all' ? 'Hãy thử thay đổi từ khóa hoặc bộ lọc tâm trạng.' :
+                  view === 'library' ? 'Bấm biểu tượng trái tim trên một bài hát để lưu vào Thư viện.' : 'Bài hát sẽ xuất hiện ở đây khi có dữ liệu.'}
               </p>
             </div>
-            <button
+            {(trimmedQuery || selectedMood !== 'all') && <button
               type="button"
-              onClick={queue.length === 0 ? () => setView('discover') : handleResetFilters}
+              onClick={handleResetFilters}
               className="flex min-h-11 items-center gap-2 px-4 py-2.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 hover:bg-emerald-500/20 text-xs font-semibold border border-emerald-500/30 transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>{queue.length === 0 ? 'Khám phá bài hát' : 'Đặt lại bộ lọc'}</span>
-            </button>
+              <span>Đặt lại bộ lọc</span>
+            </button>}
           </div>
         ) : (
           <div className="catalog-grid">
@@ -194,7 +318,20 @@ export const MainContent: React.FC = () => {
               rank={view === 'charts' && !activePlaylistId && !trimmedQuery ? index + 1 : undefined} />)}
           </div>
         )}
-      </section>
+        {isLiveSearchActive && remoteNextPageToken && (
+          <div className="flex justify-center pt-2">
+            <button
+              type="button"
+              disabled={isLoadingMoreRemote}
+              onClick={() => void loadMoreYouTubeSearch()}
+              className="flex min-h-11 items-center gap-2 rounded-full border border-border-hairline bg-surface-card px-5 py-2 text-sm font-medium hover:bg-surface-card-hover transition-colors disabled:opacity-50"
+            >
+              {isLoadingMoreRemote && <LoaderCircle className="h-4 w-4 animate-spin" />}
+              <span>{isLoadingMoreRemote ? 'Đang tải thêm…' : 'Tải thêm kết quả YouTube'}</span>
+            </button>
+          </div>
+        )}
+      </section>}
 
       {view === 'discover' && !activePlaylistId && !trimmedQuery && selectedMood === 'all' && [
         { title: 'Vừa nghe trong phiên này', tracks: recent },

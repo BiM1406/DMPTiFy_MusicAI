@@ -142,9 +142,14 @@ summary:focus-visible,
 }
 
 /* Custom Scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 
 ::-webkit-scrollbar-track {
@@ -168,12 +173,16 @@ summary:focus-visible,
 }
 
 .spotify-scroll::-webkit-scrollbar {
-  width: 6px;
+  width: 5px;
 }
 
 .spotify-scroll::-webkit-scrollbar-thumb {
   background: var(--feed-scrollbar);
   border-radius: 9999px;
+}
+
+.spotify-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* Vinyl rotation animation */
@@ -243,7 +252,7 @@ summary:focus-visible,
 }
 [data-glass="toolbar"] { border-radius: var(--radius-card); }
 [data-glass="dropdown"] { border-radius: var(--radius-md); }
-:is([data-glass="drawer"], [data-glass="player"], [data-glass="auth"], [data-glass="jam"], [data-glass="now-playing"], [data-glass="mini"]) {
+:is([data-glass="drawer"], [data-glass="player"], [data-glass="auth"], [data-glass="jam"], [data-glass="mini"]) {
   --material-blur: var(--glass-blur-floating);
 }
 @supports (backdrop-filter: blur(1px)) {
@@ -293,8 +302,6 @@ summary:focus-visible,
 @media (prefers-reduced-transparency: reduce) {
   [data-glass], [data-glass="player"]::before { backdrop-filter: none !important; background-color: var(--glass-solid) !important; }
 }
-[data-glass="now-playing"] { margin: auto; width: min(28rem, 96vw); max-height: 96dvh; color: var(--text-primary); }
-[data-glass="now-playing"]::backdrop { background: rgb(11 22 25 / .68); }
 .player-tools > [data-glass="dropdown"] { width: min(18rem, 86vw); }
 .player-tools > [data-glass="dropdown"] > .hidden { display: flex; }
 .player-tools [data-glass="dropdown"] [data-glass="dropdown"] { right: auto; left: 0; }
@@ -304,6 +311,5 @@ summary:focus-visible,
 [data-glass="jam"] [class*="rounded-full"]:has(> span) { animation: fadeIn var(--motion-hover) ease-out; }
 
 @media (max-width: 639px) {
-  [data-glass="now-playing"] { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
   [data-glass="player"] [title].hidden { display: block; }
 }

@@ -7,7 +7,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useOpenAuth } from '../auth/useOpenAuth';
 import { usePanelFocus } from '../../hooks/usePanelFocus';
 
-interface SidebarProps { isMobileOpen: boolean; onMobileClose: () => void }
+interface SidebarProps { isMobileOpen: boolean; onMobileClose: () => void; playlistsAvailable: boolean | null }
 
 const destinations = [
   { id: 'discover', label: 'Khám phá', Icon: Compass },
@@ -15,7 +15,7 @@ const destinations = [
   { id: 'library', label: 'Thư viện', Icon: Library },
 ] as const;
 
-export function Sidebar({ isMobileOpen, onMobileClose }: SidebarProps) {
+export function Sidebar({ isMobileOpen, onMobileClose, playlistsAvailable }: SidebarProps) {
   const view = useAudioStore(s => s.view);
   const likedSection = useAudioStore(s => s.likedSectionActive);
   const activePlaylistId = useAudioStore(s => s.activePlaylistId);
@@ -53,10 +53,10 @@ export function Sidebar({ isMobileOpen, onMobileClose }: SidebarProps) {
         {destinations.map(({id, label, Icon}) => {
           const active = view === id && !activePlaylistId && (id !== 'library' || !likedSection);
           return <button type="button" key={id} onClick={() => navigate(id)} aria-current={active ? 'page' : undefined}>
-            <Icon size={18} /><span>{label}</span>
+            <Icon size={20} /><span>{label}</span>
           </button>;
         })}
-        <button type="button" onClick={() => { onMobileClose(); toggleAiDrawer(); }} aria-expanded={isAiDrawerOpen}><MessageCircle size={18} /><span>Trợ lý AI</span></button>
+        <button type="button" onClick={() => { onMobileClose(); toggleAiDrawer(); }} aria-expanded={isAiDrawerOpen}><MessageCircle size={20} /><span>Trợ lý AI</span></button>
       </nav>
       <section className="sidebar-library playlist-section" aria-label="Danh sách phát">
         <div className="playlist-heading"><h2>Danh sách phát</h2>
@@ -66,7 +66,9 @@ export function Sidebar({ isMobileOpen, onMobileClose }: SidebarProps) {
         {creating && <form className="playlist-form" onSubmit={event => {
           event.preventDefault();
           if (!title.trim()) return;
-          createPlaylist(title); setTitle(''); closeForm(); onMobileClose();
+          void createPlaylist(title).then(saved => {
+            if (saved) { setTitle(''); closeForm(); onMobileClose(); }
+          });
         }}>
           <label htmlFor="playlist-name">Tên danh sách phát</label>
           <input autoFocus id="playlist-name" maxLength={80} required value={title} onChange={event => setTitle(event.target.value)}
@@ -79,7 +81,9 @@ export function Sidebar({ isMobileOpen, onMobileClose }: SidebarProps) {
             onClick={() => navigate('library', true)}><Heart size={18} /><span>Bài hát đã thích</span></button>}
           {playlists.map(pl => <button type="button" key={pl.id} title={pl.title} aria-current={activePlaylistId === pl.id ? 'page' : undefined}
             onClick={() => { selectPlaylist(pl.id); onMobileClose(); }}><ListMusic size={18} /><span>{pl.title}</span></button>)}
-          {playlists.length === 0 && !creating && <p>Chưa có danh sách phát. Dùng nút tạo để lưu bài đang chọn.</p>}
+          {playlists.length === 0 && !creating && <p>{playlistsAvailable === false
+            ? 'Danh sách đồng bộ chưa khả dụng. Bạn vẫn có thể tạo danh sách trong phiên.'
+            : playlistsAvailable === null ? 'Đang tải danh sách phát…' : 'Chưa có danh sách phát.'}</p>}
         </div>
       </section>
       <div className="sidebar-account">

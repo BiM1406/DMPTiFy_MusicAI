@@ -179,7 +179,7 @@ export const JamRoomModal: React.FC = () => {
                     value={inputCode}
                     onChange={(e) => setInputCode(e.target.value.toUpperCase())}
                     placeholder="VD: DMPT-ABCD"
-                    maxLength={10}
+                    maxLength={24}
                     className="panel-input min-h-11 px-3 py-2 text-base font-mono rounded-lg border border-border-hairline bg-surface-card "
                   />
                 </div>

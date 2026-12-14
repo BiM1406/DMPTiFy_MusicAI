@@ -5,12 +5,12 @@
   --radius-xs: 6px; --radius-sm: 8px; --radius-md: 12px; --radius-lg: 16px;
   --radius-card: 18px; --radius-xl: 20px; --radius-panel: 24px;
   --radius-modal: 28px; --radius-pill: 999px;
-  --layout-padding: clamp(6px, 1vw, 16px);
-  --layout-gap: clamp(8px, .9vw, 12px);
+  --layout-padding: clamp(8px, 1vw, 16px);
+  --layout-gap: clamp(10px, 1vw, 16px);
   --shell-gap: var(--layout-gap);
-  --sidebar-width: clamp(13.75rem, 17vw, 15rem);
-  --right-panel-width: clamp(19rem, 25vw, 24rem);
-  --header-height: 60px;
+  --sidebar-width: clamp(240px, 17vw, 256px);
+  --right-panel-width: clamp(360px, 24vw, 420px);
+  --header-height: 64px;
   --player-height: 132px;
   --z-content: 1; --z-header: 3; --z-player: 4; --z-scrim: 5; --z-drawer: 6;
   --z-modal: 7; --z-popover: 8; --z-tooltip: 9; --z-toast: 10;
@@ -76,11 +76,11 @@
   --border-accent-hover: var(--accent-color);
   --focus-ring: var(--accent-color);
   --range-fill: var(--accent-color);
-  --scrollbar-thumb: var(--text-muted);
-  --scrollbar-thumb-hover: var(--text-secondary);
-  --feed-scrollbar: color-mix(in srgb, var(--text-muted) 40%, transparent);
+  --scrollbar-thumb: color-mix(in srgb, var(--text-muted) 42%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--text-secondary) 70%, transparent);
+  --feed-scrollbar: color-mix(in srgb, var(--text-muted) 38%, transparent);
 }
-@media (min-width: 640px) { :root { --player-height: 84px; } }
+@media (min-width: 640px) { :root { --player-height: 88px; } }
 @property --album-tint {
   syntax: "<color>";
   inherits: true;

@@ -1,0 +1,182 @@
+import { once } from 'node:events';
+import { Body, Controller, HttpException, Inject, Optional, Post, Req, Res } from '@nestjs/common';
+import type { Request, Response } from 'express';
+import { Public } from '../../common/decorators/auth.decorators.js';
+import { AppConfigService } from '../../config/env.config.js';
+import { YouTubeDataApiService, type YouTubeTrackDto } from '../youtube/youtube-data-api.service.js';
+import { GeminiClient } from './gemini.client.js';
+import { chatError, intents, type ChatIntent, type ChatTurn } from './conversation-protocol.js';
+
+const RECOMMENDATION_INTENTS: ReadonlySet<ChatIntent> = new Set([
+  'MUSIC_RECOMMENDATION',
+  'MOOD_RECOMMENDATION',
+  'MUSIC_SEARCH',
+  'PLAYBACK_REQUEST',
+  'FOLLOW_UP',
+]);
+
+function extractSongQueriesFromReply(text: string): string[] {
+  const seen = new Set<string>();
+  const queries: string[] = [];
+  for (const match of text.matchAll(/\*\*([^*\n]{2,80})\*\*/g)) {
+    const candidate = match[1].trim();
+    const key = candidate.normalize('NFC').toLowerCase();
+    if (candidate && !seen.has(key)) {
+      seen.add(key);
+      queries.push(candidate);
+      if (queries.length >= 3) break;
+    }
+  }
+  return queries;
+}
+
+@Controller('v1/ai')
+export class ConversationController {
+  private readonly buckets = new Map<string, { count: number; expires: number }>();
+  private active = 0;
+
+  constructor(
+    @Inject(GeminiClient) private readonly gemini: GeminiClient,
+    @Inject(AppConfigService) private readonly config: AppConfigService,
+    @Optional() @Inject(YouTubeDataApiService) private readonly youtubeApi?: YouTubeDataApiService,
+  ) {}
+
+  private async resolveYouTubeRecommendations(
+    intent: ChatIntent,
+    fullReply: string,
+    signal: AbortSignal,
+  ): Promise<YouTubeTrackDto[]> {
+    if (!this.youtubeApi || !RECOMMENDATION_INTENTS.has(intent) || signal.aborted) return [];
+    const settings = this.config.youtube;
+    if (!settings?.enabled || !settings.apiKey) return [];
+    const queries = extractSongQueriesFromReply(fullReply);
+    if (queries.length === 0) return [];
+
+    const settled = await Promise.allSettled(
+      queries.map((q) => this.youtubeApi!.searchTracks({ q, maxResults: 1, timeoutMs: 3000 })),
+    );
+    if (signal.aborted) return [];
+    const tracks: YouTubeTrackDto[] = [];
+    const seenIds = new Set<string>();
+    for (const result of settled) {
+      if (result.status !== 'fulfilled') continue;
+      const first = result.value.items[0];
+      if (first && !seenIds.has(first.videoId)) {
+        seenIds.add(first.videoId);
+        tracks.push(first);
+      }
+    }
+    return tracks;
+  }
+
+  private turns(input: unknown): ChatTurn[] {
+    const settings = this.config.aiChat;
+    const invalid = () => chatError(400, 'INVALID_REQUEST', 'Tin nhắn hoặc lịch sử trò chuyện không hợp lệ.');
+    if (!input || typeof input !== 'object') throw invalid();
+    const { message, conversationId, history } = input as Record<string, unknown>;
+    if (typeof message !== 'string' || !message.trim() || message.length > settings.maxInput ||
+        typeof conversationId !== 'string' || !/^[\w-]{16,80}$/.test(conversationId) ||
+        !Array.isArray(history) || history.length > settings.historyLimit || history.length % 2) throw invalid();
+    let length = message.length;
+    const turns: ChatTurn[] = history.map((entry, index) => {
+      const role = index % 2 === 0 ? 'user' : 'assistant';
+      if (!entry || entry.role !== role || typeof entry.content !== 'string' || !entry.content.trim() ||
+          entry.content.length > (role === 'user' ? settings.maxInput : 12000)) throw invalid();
+      length += entry.content.length;
+      return { role, content: entry.content };
+    });
+    if (length > 24000) throw invalid();
+    return [...turns, { role: 'user', content: message.trim() }];
+  }
+
+  private limit(ip: string, response: Response) {
+    const { rateLimit, rateWindowMs } = this.config.aiChat;
+    const now = Date.now();
+    let bucket = this.buckets.get(ip);
+    if (!bucket || bucket.expires <= now) {
+      if (this.buckets.size >= 1000) {
+        for (const [key, value] of this.buckets) if (value.expires <= now) this.buckets.delete(key);
+        if (this.buckets.size >= 1000) throw chatError(429, 'AI_CHAT_BUSY', 'Trợ lý đang bận. Vui lòng thử lại sau.');
+      }
+      bucket = { count: 0, expires: now + rateWindowMs };
+      this.buckets.set(ip, bucket);
+    }
+    if (bucket.count >= rateLimit || this.active >= 4) {
+      response.setHeader('Retry-After', bucket.count >= rateLimit ? Math.ceil((bucket.expires - now) / 1000) : 2);
+      throw chatError(429, 'AI_CHAT_RATE_LIMITED', 'Đã đạt giới hạn sử dụng. Vui lòng thử lại sau.');
+    }
+    bucket.count++;
+  }
+
+  @Public()
+  @Post('conversation')
+  async converse(@Body() body: unknown, @Req() request: Request, @Res() response: Response) {
+    const turns = this.turns(body);
+    this.limit(request.ip ?? request.socket.remoteAddress ?? 'local', response);
+    this.active++;
+    const cancellation = new AbortController();
+    const close = () => cancellation.abort();
+    response.once('close', close);
+    const send = async (event: object) => {
+      if (!response.write(JSON.stringify(event) + '\n')) await once(response, 'drain', { signal: cancellation.signal });
+    };
+    let opening = '';
+    let fullReply = '';
+    let intent: ChatIntent = 'CASUAL_CHAT';
+    let started = false;
+    let hasText = false;
+    try {
+      for await (let text of this.gemini.conversation(turns, cancellation.signal)) {
+        if (!started) {
+          opening += text;
+          const newline = opening.indexOf('\n');
+          if (newline < 0 && opening.length < 64) continue;
+          const label = opening.slice(0, newline).trim() as ChatIntent;
+          if (newline >= 0 && intents.includes(label)) {
+            intent = label;
+            text = opening.slice(newline + 1);
+          } else text = opening;
+          started = true;
+          response.status(200).set({
+            'Content-Type': 'application/x-ndjson; charset=utf-8',
+            'Cache-Control': 'no-store, no-transform',
+            'X-Accel-Buffering': 'no',
+          });
+          await send({ type: 'intent', intent });
+        }
+        if (text) {
+          fullReply += text;
+          hasText ||= Boolean(text.trim());
+          await send({ type: 'delta', text });
+        }
+      }
+      if (!started && opening.trim() && !intents.includes(opening.trim() as ChatIntent)) {
+        response.status(200).set('Content-Type', 'application/x-ndjson; charset=utf-8').set('Cache-Control', 'no-store');
+        fullReply += opening;
+        await send({ type: 'delta', text: opening });
+        hasText = true;
+      }
+      if (!hasText) throw chatError(502, 'EMPTY_RESPONSE', 'Gemini chưa trả về nội dung.');
+      const recommendations = await this.resolveYouTubeRecommendations(intent, fullReply, cancellation.signal).catch(() => []);
+      if (recommendations.length > 0 && !cancellation.signal.aborted) {
+        await send({ type: 'recommendations', tracks: recommendations });
+      }
+      await send({ type: 'done', provider: 'gemini', intent });
+    } catch (error) {
+      if (cancellation.signal.aborted) return;
+      const failure = error instanceof HttpException ? error
+        : chatError(503, 'GEMINI_SERVICE_UNAVAILABLE', 'Trợ lý AI đang tạm thời không khả dụng.');
+      const payload = failure.getResponse();
+      if (!response.headersSent) {
+        if (typeof payload === 'object' && 'retryAfter' in payload) response.setHeader('Retry-After', String(payload.retryAfter));
+        response.status(failure.getStatus()).json({ error: payload });
+      } else if (!response.destroyed) {
+        await send({ type: 'error', error: payload }).catch(() => undefined);
+      }
+    } finally {
+      this.active--;
+      response.off('close', close);
+      if (!response.destroyed) response.end();
+    }
+  }
+}

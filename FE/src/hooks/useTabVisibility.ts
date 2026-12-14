@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { canPlayNativeAudio } from '../lib/playback-source';
 import { useAudioStore } from '../store/useAudioStore';
 
 interface DocumentPip {
@@ -86,7 +87,15 @@ export function useTabVisibility() {
     };
     const onVisibility = () => {
       update();
-      if (document.hidden && isPlaying && song && autoPipEnabled && !pending.current && !activeWindow.current) {
+      if (
+        document.hidden &&
+        isPlaying &&
+        song &&
+        canPlayNativeAudio(song) &&
+        autoPipEnabled &&
+        !pending.current &&
+        !activeWindow.current
+      ) {
         setShowInTabMiniPlayer(true);
       }
     };
@@ -100,7 +109,8 @@ export function useTabVisibility() {
   }, [song, isPlaying, autoPipEnabled]);
 
   useEffect(() => {
-    if (pipWindow && !pipWindow.closed) pipWindow.document.title = song ? `${song.title} · DMPTiFy` : 'DMPTiFy';
+    const win = activeWindow.current;
+    if (win && !win.closed) win.document.title = song ? `${song.title} · DMPTiFy` : 'DMPTiFy';
   }, [pipWindow, song]);
 
   const closeMiniPlayer = useCallback(() => {

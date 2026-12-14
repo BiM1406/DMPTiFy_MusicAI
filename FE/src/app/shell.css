@@ -21,11 +21,11 @@
 .app-workspace { grid-area: workspace; display: flex; flex-direction: column; gap: var(--layout-gap); min-height: 0; min-width: 0; }
 .app-header { flex: none; min-width: 0; z-index: var(--z-header); }
 .app-page, .lyrics-panel { flex: 1; min-height: 0; min-width: 0; }
-.app-page:not([hidden]) { display: flex; }
-.app-page > main { min-width: 0; min-height: 0; overscroll-behavior: contain; }
+.app-page:not([hidden]) { display: flex; flex-direction: column; }
+.app-page > main { width: 100%; min-width: 0; min-height: 0; overscroll-behavior: contain; }
 .app-player { grid-area: player; min-width: 0; z-index: var(--z-player); }
-.app-sidebar { min-width: 0; min-height: 0; }
-.sidebar-library { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.app-sidebar { min-width: 0; min-height: 0; height: 100%; }
+.sidebar-library { min-height: 0; overflow: hidden; }
 .lyrics-panel > :first-child, .lyrics-panel > :last-child { flex-shrink: 0; }
 .lyrics-scroll { overscroll-behavior: contain; overflow-wrap: anywhere; }
 .lyrics-scroll button { max-width: 100%; }
@@ -47,7 +47,7 @@
 @media (min-width: 1280px) {
   .app-shell:has(> .app-chat) {
     grid-template: "sidebar workspace chat" minmax(0, 1fr) "player player player" auto /
-      var(--sidebar-width) minmax(0, 1fr) var(--right-panel-width);
+      var(--sidebar-width) minmax(0, 1fr) clamp(360px, 24vw, 420px);
   }
   .app-chat { grid-area: chat; }
   .chat-backdrop { display: none; }

@@ -6,7 +6,7 @@ export function toAuthenticatedUser(record: UserRecord): AuthenticatedUser {
     email: record.email,
     fullName: record.fullName,
     role: record.role,
-    planTier: record.planTier,
+    planTier: record.planTier === 'VIP' && record.vipExpiresAt && record.vipExpiresAt.getTime() > Date.now() ? 'VIP' : 'FREE',
     vipExpiresAt: record.vipExpiresAt ? record.vipExpiresAt.toISOString() : null,
     avatarUrl: record.avatarUrl,
   };

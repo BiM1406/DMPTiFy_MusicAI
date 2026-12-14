@@ -11,6 +11,9 @@ import { CatalogService, parseLrcLines } from './catalog.service.js';
 import { PlaylistsController } from './playlists.controller.js';
 import { SongsController } from './songs.controller.js';
 
+import { INITIAL_USER } from '../../database/seed-data.js';
+import { toAuthenticatedUser } from '../auth/auth.mapper.js';
+const testAccount = toAuthenticatedUser(INITIAL_USER);
 describe('CatalogService & Controllers', () => {
   const originalFetch = globalThis.fetch;
   let catalogService: CatalogService;
@@ -69,7 +72,7 @@ describe('CatalogService & Controllers', () => {
     const beforeSong2 = await catalogService.getSongById('song-2');
 
     for (let i = 0; i < 50; i++) {
-      await songsController.recordPlay('song-2');
+      await catalogService.recordPlay('song-2');
     }
 
     const afterSong2 = await catalogService.getSongById('song-2');
@@ -125,7 +128,7 @@ describe('CatalogService & Controllers', () => {
       title: 'Nhạc Code Đêm Khuya',
       mood: 'focus',
       songIds: ['song-5', 'song-1', 'song-5'],
-    });
+    }, testAccount);
     expect(createdRes.success).toBe(true);
     expect(createdRes.data.title).toBe('Nhạc Code Đêm Khuya');
     expect(createdRes.data.songIds).toEqual(['song-5', 'song-1']);

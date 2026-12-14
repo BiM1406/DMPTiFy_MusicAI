@@ -1,4 +1,4 @@
-import { Song, Playlist } from '../types/music';
+import type { Song, Playlist } from '../../src/types/music';
 
 export const MOCK_SONGS: Song[] = [
   {
