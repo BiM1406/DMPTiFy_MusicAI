@@ -12,6 +12,16 @@
     "lint:be": "npm --prefix BE run lint",
     "test:fe": "npm --prefix FE run test:fe",
     "test:be": "npm --prefix BE run test",
-    "test": "npm run test:fe && npm run test:be"
+    "test": "npm run test:fe && npm run test:be",
+    "db:status": "node scripts/database-status.mjs",
+    "db:generate": "npm --prefix BE run prisma:generate",
+    "dev": "node scripts/dev.mjs",
+    "dev:ai": "npm run build:be && node scripts/dev.mjs --ai-only",
+    "build": "npm run build:be && npm run build:fe",
+    "lint": "npm run lint:be && npm run lint:fe",
+    "typecheck": "npm --prefix BE run typecheck && npm --prefix FE run typecheck",
+    "db:validate": "npm --prefix BE run prisma:validate",
+    "test:e2e": "npm --prefix BE run test:e2e",
+    "docker:config": "docker compose --env-file .env -f BE/docker-compose.mysql.yml --profile existing-mysql config --quiet"
   }
 }

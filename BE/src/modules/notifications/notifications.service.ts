@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { AppConfigService } from '../../config/env.config.js';
 
 export type NotificationTemplate = 'vip-invoice' | 'weekly-mood-recap';
@@ -191,15 +191,18 @@ export class NotificationsService {
             sentAt,
             metadata: payload.metadata,
           };
-          this.sentEmails.push(record);
+          if (this.config.nodeEnv === 'test') this.sentEmails.push(record);
           return record;
         }
 
-        this.logger.warn(`Resend API responded with HTTP ${response.status}; recording in sandbox outbox.`);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        this.logger.warn(`Resend API call failed (${message}); recording in sandbox outbox.`);
+        this.logger.warn(`Resend API responded with HTTP ${response.status}`);
+      } catch {
+        this.logger.warn('Resend API call failed');
       }
+    }
+
+    if (this.config.nodeEnv !== 'test') {
+      throw new ServiceUnavailableException(apiKey ? 'Email delivery failed' : 'Email delivery is not configured');
     }
 
     const sandboxRecord: SentEmailRecord = {

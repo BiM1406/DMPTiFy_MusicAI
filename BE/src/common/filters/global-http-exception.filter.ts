@@ -7,6 +7,7 @@ import {
   type ExceptionFilter,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { Prisma } from '@prisma/client';
 
 const STATUS_CODE_MAP: Record<number, string> = {
   400: 'BAD_REQUEST',
@@ -56,10 +57,20 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
       } else {
         message = exception.message;
       }
+    } else if (exception instanceof Prisma.PrismaClientInitializationError ||
+        (exception instanceof Prisma.PrismaClientKnownRequestError &&
+         ['P1001', 'P1002', 'P1008', 'P1017', 'P2021', 'P2022', 'P2024'].includes(exception.code))) {
+      statusCode = HttpStatus.SERVICE_UNAVAILABLE;
+      code = 'DATABASE_UNAVAILABLE';
+      message = 'Database is not available';
+    } else if (exception instanceof Prisma.PrismaClientKnownRequestError && ['P2002', 'P2003', 'P2034'].includes(exception.code)) {
+      statusCode = HttpStatus.CONFLICT;
+      code = 'DATA_CONFLICT';
+      message = 'The data changed or conflicts with an existing record';
     } else if (exception instanceof Error) {
-      this.logger.error(exception.message, exception.stack);
+      this.logger.error(exception.name);
     } else {
-      this.logger.error(`Unexpected non-Error exception: ${String(exception)}`);
+      this.logger.error('Unexpected non-Error exception');
     }
 
     response.status(statusCode).json({

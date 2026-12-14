@@ -31,39 +31,64 @@ enum PaymentStatus {
   FAILED
 }
 
-enum SubscriptionStatus {
-  ACTIVE
-  EXPIRED
-  CANCELLED
-}
-
-enum ProTransitionStyle {
-  CINEMATIC_DISSOLVE
-  COVER_FLOW_3D
-  SOFT_FADE
-}
-
 model User {
-  id           String    @id @db.VarChar(64)
-  email        String    @unique @db.VarChar(255)
-  passwordHash String?   @map("password_hash") @db.VarChar(255)
-  fullName     String    @map("full_name") @db.VarChar(150)
-  avatarUrl    String?   @map("avatar_url") @db.VarChar(500)
-  googleId     String?   @unique @map("google_id") @db.VarChar(128)
-  role         UserRole  @default(USER)
-  planTier     PlanTier  @default(FREE) @map("plan_tier")
-  vipExpiresAt DateTime? @map("vip_expires_at")
-  createdAt    DateTime  @default(now()) @map("created_at")
-  updatedAt    DateTime  @updatedAt @map("updated_at")
+  id              String     @id @db.VarChar(64)
+  email           String     @unique @db.VarChar(255)
+  passwordHash    String?    @map("password_hash") @db.VarChar(255)
+  fullName        String     @map("full_name") @db.VarChar(150)
+  avatarUrl       String?    @map("avatar_url") @db.VarChar(500)
+  googleId        String?    @unique @map("google_id") @db.VarChar(128)
+  role            UserRole   @default(USER)
+  planTier        PlanTier   @default(FREE) @map("plan_tier")
+  vipExpiresAt    DateTime?  @map("vip_expires_at")
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @updatedAt @map("updated_at")
+  emailVerifiedAt DateTime?  @map("email_verified_at")
+  status          UserStatus @default(ACTIVE)
+  sessionVersion  Int        @default(0) @map("session_version")
 
   likedSongs          UserSongLike[]
   playlists           Playlist[]
   aiChatLogs          AiChatLog[]
   paymentTransactions PaymentTransaction[]
-  subscriptions       UserSubscription[]
-  proPreference       UserProPreference?
+  playbackPreferences PlaybackPreferences?
+  listeningSessions   ListeningSession[]
+  conversations       AiConversation[]
+  hostedRooms         JamRoom[]
+  jamMemberships      JamRoomMember[]
 
   @@map("users")
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum OtpPurpose {
+  REGISTER
+  RESET_PASSWORD
+}
+
+model AuthOtpChallenge {
+  id             String     @id @db.VarChar(64)
+  email          String     @db.VarChar(255)
+  purpose        OtpPurpose
+  userId         String?    @map("user_id") @db.VarChar(64)
+  sessionVersion Int?       @map("session_version")
+  fullName       String?    @map("full_name") @db.VarChar(120)
+  passwordHash   String?    @map("password_hash") @db.VarChar(255)
+  digest         String     @db.Char(64)
+  expiresAt      DateTime   @map("expires_at")
+  sentAt         DateTime   @map("sent_at")
+  windowStart    DateTime   @map("window_start")
+  sends          Int
+  attempts       Int        @default(0)
+  consumedAt     DateTime?  @map("consumed_at")
+
+  @@unique([email, purpose])
+  @@index([expiresAt])
+  @@map("auth_otp_challenges")
 }
 
 model Song {
@@ -82,8 +107,12 @@ model Song {
   isVipOnly Boolean  @default(false) @map("is_vip_only")
   createdAt DateTime @default(now()) @map("created_at")
 
-  likedByUsers    UserSongLike[]
-  playlistEntries PlaylistSong[]
+  likedByUsers      UserSongLike[]
+  playlistEntries   PlaylistSong[]
+  artists           SongArtist[]
+  sources           MusicSource[]
+  listeningSessions ListeningSession[]
+  lastPlayedBy      PlaybackPreferences[]
 
   @@index([mood], map: "idx_songs_mood")
   @@index([playCount], map: "idx_songs_play_count")
@@ -111,7 +140,8 @@ model Playlist {
   coverUrl      String    @map("cover_url") @db.VarChar(500)
   mood          MoodType?
   isAiGenerated Boolean   @default(false) @map("is_ai_generated")
-  isPublic      Boolean   @default(true) @map("is_public")
+  isPublic      Boolean   @default(false) @map("is_public")
+  revision      Int       @default(0)
   createdAt     DateTime  @default(now()) @map("created_at")
   updatedAt     DateTime  @updatedAt @map("updated_at")
 
@@ -148,21 +178,141 @@ model AiChatLog {
   targetBpm           Int      @map("target_bpm")
   generatedPlaylistId String?  @map("generated_playlist_id") @db.VarChar(64)
   createdAt           DateTime @default(now()) @map("created_at")
+  conversationId      String?  @map("conversation_id") @db.VarChar(64)
 
-  user              User?     @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-  generatedPlaylist Playlist? @relation(fields: [generatedPlaylistId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  user              User?           @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  generatedPlaylist Playlist?       @relation(fields: [generatedPlaylistId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  conversation      AiConversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt], map: "idx_ai_chat_logs_user_created")
   @@index([generatedPlaylistId], map: "idx_ai_chat_logs_playlist_id")
+  @@index([conversationId, createdAt, id])
   @@map("ai_chat_logs")
+}
+
+model Artist {
+  id    String       @id @default(uuid()) @db.VarChar(64)
+  name  String       @db.VarChar(200)
+  slug  String       @unique @db.VarChar(200)
+  songs SongArtist[]
+
+  @@map("artists")
+}
+
+model SongArtist {
+  songId   String @map("song_id") @db.VarChar(64)
+  artistId String @map("artist_id") @db.VarChar(64)
+  position Int    @default(0)
+  song     Song   @relation(fields: [songId], references: [id], onDelete: Cascade)
+  artist   Artist @relation(fields: [artistId], references: [id], onDelete: Restrict)
+
+  @@id([songId, artistId])
+  @@index([artistId, songId])
+  @@map("song_artists")
+}
+
+model MusicSource {
+  id          String  @id @default(uuid()) @db.VarChar(64)
+  songId      String  @map("song_id") @db.VarChar(64)
+  provider    String  @db.VarChar(32)
+  externalId  String  @map("external_id") @db.VarChar(191)
+  url         String  @db.VarChar(500)
+  lyricsUrl   String? @map("lyrics_url") @db.VarChar(500)
+  attribution String  @db.VarChar(255)
+  song        Song    @relation(fields: [songId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, externalId])
+  @@index([songId, provider])
+  @@map("music_sources")
+}
+
+enum PlaybackMode {
+  NORMAL
+  SHUFFLE
+  REPEAT_ALL
+  REPEAT_ONE
+}
+
+model PlaybackPreferences {
+  userId            String       @id @map("user_id") @db.VarChar(64)
+  volume            Float        @default(0.75)
+  mode              PlaybackMode @default(NORMAL)
+  crossfadeEnabled  Boolean      @default(true) @map("crossfade_enabled")
+  crossfadeDuration Int          @default(5) @map("crossfade_duration")
+  lastSongId        String?      @map("last_song_id") @db.VarChar(64)
+  resumePosition    Int?         @map("resume_position")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lastSong          Song?        @relation(fields: [lastSongId], references: [id], onDelete: SetNull)
+
+  @@index([lastSongId])
+  @@map("playback_preferences")
+}
+
+model ListeningSession {
+  id              String    @id @default(uuid()) @db.VarChar(64)
+  requestKey      String    @map("request_key") @db.VarChar(64)
+  actorKey        String    @map("actor_key") @db.VarChar(70)
+  userId          String?   @map("user_id") @db.VarChar(64)
+  songId          String    @map("song_id") @db.VarChar(64)
+  startedAt       DateTime  @default(now()) @map("started_at")
+  qualifiedAt     DateTime? @map("qualified_at")
+  listenedSeconds Int?      @map("listened_seconds")
+  user            User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  song            Song      @relation(fields: [songId], references: [id], onDelete: Restrict)
+
+  @@unique([actorKey, requestKey])
+  @@index([userId, qualifiedAt, id])
+  @@index([songId, qualifiedAt])
+  @@map("listening_sessions")
+}
+
+model AiConversation {
+  id        String      @id @default(uuid()) @db.VarChar(64)
+  userId    String      @map("user_id") @db.VarChar(64)
+  title     String      @db.VarChar(120)
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  turns     AiChatLog[]
+
+  @@index([userId, updatedAt, id])
+  @@map("ai_conversations")
+}
+
+model JamRoom {
+  id        String          @id @default(uuid()) @db.VarChar(64)
+  code      String          @unique @db.VarChar(24)
+  hostId    String          @map("host_id") @db.VarChar(64)
+  expiresAt DateTime        @map("expires_at")
+  closedAt  DateTime?       @map("closed_at")
+  snapshot  Json
+  revision  Int             @default(0)
+  createdAt DateTime        @default(now()) @map("created_at")
+  host      User            @relation(fields: [hostId], references: [id], onDelete: Restrict)
+  members   JamRoomMember[]
+
+  @@index([hostId, closedAt])
+  @@index([expiresAt])
+  @@map("jam_rooms")
+}
+
+model JamRoomMember {
+  roomId   String   @map("room_id") @db.VarChar(64)
+  userId   String   @map("user_id") @db.VarChar(64)
+  joinedAt DateTime @default(now()) @map("joined_at")
+  room     JamRoom  @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, userId])
+  @@index([userId, roomId])
+  @@map("jam_room_members")
 }
 
 model PaymentTransaction {
   id               String        @id @db.VarChar(64)
   txnRef           String        @unique @map("txn_ref") @db.VarChar(64)
   userId           String        @map("user_id") @db.VarChar(64)
-  planCode         String?       @map("plan_code") @db.VarChar(48)
-  durationDays     Int           @default(30) @map("duration_days")
   amountVnd        Int           @map("amount_vnd")
   status           PaymentStatus @default(PENDING)
   vnpTransactionNo String?       @map("vnp_transaction_no") @db.VarChar(64)
@@ -170,75 +320,9 @@ model PaymentTransaction {
   paidAt           DateTime?     @map("paid_at")
   createdAt        DateTime      @default(now()) @map("created_at")
 
-  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-  plan         SubscriptionPlan? @relation(fields: [planCode], references: [code], onDelete: SetNull, onUpdate: Cascade)
-  subscription UserSubscription?
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@index([userId, createdAt], map: "idx_payment_txns_user_created")
   @@index([status], map: "idx_payment_txns_status")
-  @@index([planCode], map: "idx_payment_txns_plan_code")
   @@map("payment_transactions")
-}
-
-model SubscriptionPlan {
-  code           String   @id @db.VarChar(48)
-  name           String   @db.VarChar(120)
-  description    String   @db.Text
-  priceVnd       Int      @map("price_vnd")
-  durationDays   Int      @map("duration_days")
-  savingsPercent Int      @default(0) @map("savings_percent")
-  badgeText      String?  @map("badge_text") @db.VarChar(64)
-  features       Json
-  isRecommended  Boolean  @default(false) @map("is_recommended")
-  isActive       Boolean  @default(true) @map("is_active")
-  sortOrder      Int      @default(0) @map("sort_order")
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
-
-  subscriptions       UserSubscription[]
-  paymentTransactions PaymentTransaction[]
-
-  @@map("subscription_plans")
-}
-
-model UserSubscription {
-  id           String             @id @db.VarChar(64)
-  userId       String             @map("user_id") @db.VarChar(64)
-  planCode     String             @map("plan_code") @db.VarChar(48)
-  paymentTxnId String?            @unique @map("payment_txn_id") @db.VarChar(64)
-  status       SubscriptionStatus @default(ACTIVE)
-  startsAt     DateTime           @map("starts_at")
-  expiresAt    DateTime           @map("expires_at")
-  autoRenew    Boolean            @default(false) @map("auto_renew")
-  cancelledAt  DateTime?          @map("cancelled_at")
-  createdAt    DateTime           @default(now()) @map("created_at")
-  updatedAt    DateTime           @updatedAt @map("updated_at")
-
-  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-  plan               SubscriptionPlan    @relation(fields: [planCode], references: [code], onDelete: Restrict, onUpdate: Cascade)
-  paymentTransaction PaymentTransaction? @relation(fields: [paymentTxnId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-
-  @@index([userId, status], map: "idx_user_subs_user_status")
-  @@index([expiresAt], map: "idx_user_subs_expires_at")
-  @@map("user_subscriptions")
-}
-
-model UserProPreference {
-  userId           String             @id @map("user_id") @db.VarChar(64)
-  transitionStyle  ProTransitionStyle @default(CINEMATIC_DISSOLVE) @map("transition_style")
-  showMvBackground Boolean            @default(true) @map("show_mv_background")
-  showEdgeLight    Boolean            @default(true) @map("show_edge_light")
-  showLyrics       Boolean            @default(true) @map("show_lyrics")
-  showClock        Boolean            @default(true) @map("show_clock")
-  showContinueRail Boolean            @default(true) @map("show_continue_rail")
-  showCoverCard    Boolean            @default(true) @map("show_cover_card")
-  lowPowerMode     Boolean            @default(false) @map("low_power_mode")
-  mvBlur           Int                @default(4) @map("mv_blur")
-  mvDim            Int                @default(45) @map("mv_dim")
-  edgeIntensity    Int                @default(75) @map("edge_intensity")
-  updatedAt        DateTime           @updatedAt @map("updated_at")
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-
-  @@map("user_pro_preferences")
 }

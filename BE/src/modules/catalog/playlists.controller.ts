@@ -6,6 +6,7 @@ import { CatalogService, type CreatePlaylistInput } from './catalog.service.js';
 
 interface UpdatePlaylistSongsBody {
   songIds: string[];
+  revision?: number;
 }
 
 @Controller('v1/playlists')
@@ -21,23 +22,27 @@ export class PlaylistsController {
     return ok(playlists);
   }
 
-  @Public()
   @Post()
   async createPlaylist(
     @Body() body: CreatePlaylistInput,
-    @CurrentUser() user?: AuthenticatedUser,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    const playlist = await this.catalogService.createPlaylist(body, user?.id);
+    const playlist = await this.catalogService.createPlaylist(body, user.id);
     return ok(playlist);
   }
 
-  @Public()
   @Patch(':id/songs')
   async updatePlaylistSongs(
     @Param('id') id: string,
     @Body() body: UpdatePlaylistSongsBody,
+    @CurrentUser() user: Pick<AuthenticatedUser, 'id'>,
   ) {
-    const playlist = await this.catalogService.updatePlaylistSongs(id, body?.songIds);
+    const playlist = await this.catalogService.updatePlaylistSongs(id, body?.songIds, user.id, body?.revision);
     return ok(playlist);
+  }
+
+  @Patch(':id/visibility')
+  async setVisibility(@Param('id') id: string, @Body() body: { visibility?: unknown }, @CurrentUser() user: AuthenticatedUser) {
+    return ok(await this.catalogService.setPlaylistVisibility(id, user.id, body?.visibility));
   }
 }

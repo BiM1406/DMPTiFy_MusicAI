@@ -8,6 +8,7 @@ import type {
 import { AppConfigService } from '../../config/env.config.js';
 
 export interface JwtClaims {
+  sv?: number;
   sub: string;
   email: string;
   fullName: string;
@@ -35,7 +36,7 @@ export class JwtTokenService {
       .digest('base64url');
   }
 
-  sign(user: SignableUser, expiresInSeconds?: number): string {
+  sign(user: SignableUser, expiresInSeconds?: number, sessionVersion = 0): string {
     const sub = 'id' in user && user.id ? user.id : (user as { sub?: string }).sub;
     if (!sub) {
       throw new Error('JWT subject (user.id or sub) is required');
@@ -46,6 +47,7 @@ export class JwtTokenService {
 
     const header = { alg: 'HS256', typ: 'JWT' };
     const payload: JwtClaims = {
+      sv: sessionVersion,
       sub,
       email: user.email,
       fullName: user.fullName,

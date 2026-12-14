@@ -14,12 +14,13 @@ export function useLibraryNavigation() {
         const catalog = store.getState().catalog;
         const restored = saved.slice(0, 100).flatMap(p => {
           if (!p || typeof p.id !== 'string' || !p.id.startsWith('local-') || typeof p.title !== 'string' || !p.title.trim() || !Array.isArray(p.songIds)) return [];
-          const songIds = [...new Set<string>(p.songIds.filter((id: unknown): id is string => typeof id === 'string' && catalog.some(s => s.id === id)))];
+          const songIds = [...new Set<string>(p.songIds.filter((id: unknown): id is string => typeof id === 'string'))];
           const firstCover = catalog.find(s => s.id === songIds[0])?.coverUrl ?? catalog[0]?.coverUrl ?? '';
           return [{ id: p.id.slice(0, 100), title: p.title.trim().slice(0, 80), description: 'Danh sách cá nhân', coverUrl: firstCover, songIds, songsCount: songIds.length }];
         });
         const builtIn = store.getState().playlists.filter(p => !p.id.startsWith('local-'));
-        store.setState({ playlists: [...builtIn, ...restored.filter((p, i) => restored.findIndex(x => x.id === p.id) === i)] });
+        const guestPlaylists = restored.filter((p, i) => restored.findIndex(x => x.id === p.id) === i);
+        store.setState({ guestPlaylists, playlists: [...builtIn, ...guestPlaylists] });
       }
     } catch { /* Session storage is optional; browsing still works when blocked. */ }
 
@@ -36,8 +37,9 @@ export function useLibraryNavigation() {
     };
     apply();
     const unsubscribe = store.subscribe((s, prev) => {
-      if (s.playlists !== prev.playlists) {
-        try { sessionStorage.setItem(key, JSON.stringify(s.playlists.filter(p => p.id.startsWith('local-')))); } catch { /* Optional persistence. */ }
+      if (location.pathname !== '/') return;
+      if (s.guestPlaylists !== prev.guestPlaylists) {
+        try { sessionStorage.setItem(key, JSON.stringify(s.guestPlaylists)); } catch { /* Optional persistence. */ }
       }
       if (restoring) return;
       const navChanged = s.view !== prev.view || s.activePlaylistId !== prev.activePlaylistId;
@@ -51,6 +53,7 @@ export function useLibraryNavigation() {
       } else history.replaceState(history.state, '', url);
     });
     const onBack = () => {
+      if (location.pathname !== '/') return;
       apply();
       requestAnimationFrame(() => { const main = document.getElementById('main-content'); if (main) { main.scrollTop = history.state?.dmptifyScroll ?? 0; main.focus({ preventScroll: true }); } });
     };

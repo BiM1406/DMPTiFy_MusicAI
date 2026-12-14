@@ -1,0 +1,92 @@
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { parseEnv } from 'node:util';
+
+const action = process.argv[2];
+const backend = resolve('BE');
+const instance = resolve('.mysql-dev');
+const credentials = resolve(instance, 'admin.cnf');
+const localFile = resolve(backend, '.env.database.local');
+const local = existsSync(localFile) ? parseEnv(readFileSync(localFile, 'utf8')) : {};
+const native = process.platform === 'win32' && existsSync(credentials);
+const mysqlBin = process.env.DMPTIFY_MYSQL_BIN ?? 'C:/Program Files/MySQL/MySQL Server 8.0/bin';
+const docker = ['compose', '--env-file', 'BE/.env.docker.local', '-f', 'BE/docker-compose.mysql.yml'];
+
+function run(binary, args, options = {}) {
+  const result = spawnSync(binary, args, { stdio: 'inherit', ...options });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
+}
+
+function prisma(args, url) {
+  if (!url) throw new Error('Configure the local database URL before using this command');
+  run(process.execPath, [resolve(backend, 'node_modules/prisma/build/index.js'), ...args],
+    { cwd: backend, env: { ...process.env, DATABASE_URL: url } });
+}
+
+function nativeAdmin(command, args, options = {}) {
+  return spawnSync(resolve(mysqlBin, command + '.exe'), ['--defaults-extra-file=' + credentials, ...args], options);
+}
+
+switch (action) {
+  case 'start':
+    if (!native) {
+      run('docker', [...docker, 'up', '-d', '--wait']);
+      break;
+    }
+    if (nativeAdmin('mysql', ['--batch', '--execute=SELECT 1'], { stdio: 'ignore' }).status === 0) break;
+    {
+      const server = spawn(resolve(mysqlBin, 'mysqld.exe'), [
+        '--no-defaults', '--datadir=' + resolve(instance, 'data'), '--port=3307', '--bind-address=127.0.0.1',
+        '--mysqlx=OFF', '--default-time-zone=+00:00', '--log-error=' + resolve(instance, 'mysql-error.log'),
+      ], { detached: true, stdio: 'ignore', windowsHide: true });
+      await new Promise((resolveStart, reject) => {
+        server.once('spawn', resolveStart);
+        server.once('error', reject);
+      });
+      server.unref();
+      for (let attempt = 0; attempt < 40; attempt++) {
+        if (nativeAdmin('mysql', ['--connect-timeout=1', '--execute=SELECT 1'], { stdio: 'ignore' }).status === 0) break;
+        if (attempt === 39) throw new Error('MySQL did not become ready. Check .mysql-dev/mysql-error.log');
+        await new Promise(wait => setTimeout(wait, 500));
+      }
+    }
+    break;
+  case 'stop':
+    if (!native) run('docker', [...docker, 'stop']);
+    else process.exitCode = nativeAdmin('mysqladmin', ['shutdown'], { stdio: 'inherit' }).status ?? 1;
+    break;
+  case 'status':
+    prisma(['migrate', 'status'], process.env.MIGRATION_DATABASE_URL ?? local.MIGRATION_DATABASE_URL);
+    break;
+  case 'migrate':
+    prisma(['migrate', 'deploy'], process.env.MIGRATION_DATABASE_URL ?? local.MIGRATION_DATABASE_URL);
+    break;
+  case 'studio':
+    prisma(['studio', '--browser', 'none'], process.env.DATABASE_URL ?? local.DATABASE_URL);
+    break;
+  case 'seed': {
+    const url = process.env.DATABASE_URL ?? local.DATABASE_URL;
+    if (!url) throw new Error('Configure DATABASE_URL before seeding');
+    const env = { ...process.env, DATABASE_URL: url };
+    run(process.execPath, [resolve(backend, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.seed.json'], { cwd: backend, env });
+    if (process.exitCode === 0) run(process.execPath, ['dist/seed/prisma/seed.js'], { cwd: backend, env });
+    break;
+  }
+  case 'backup': {
+    if (!native) throw new Error('For Docker, use the backup procedure in docs/database/BACKUP_RESTORE.md');
+    const directory = resolve(instance, 'backups');
+    mkdirSync(directory, { recursive: true });
+    const file = resolve(directory, 'dmptify-' + new Date().toISOString().replace(/[:.]/g, '-') + '.sql');
+    const backup = nativeAdmin('mysqldump', [
+      '--single-transaction', '--skip-add-drop-table', '--no-tablespaces', '--set-gtid-purged=OFF',
+      '--result-file=' + file, 'dmptify_db',
+    ], { stdio: 'inherit' });
+    if (backup.status !== 0) throw new Error('Backup failed');
+    console.log(file);
+    break;
+  }
+  default:
+    throw new Error('Expected start, stop, status, migrate, studio, seed or backup');
+}

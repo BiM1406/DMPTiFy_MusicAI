@@ -19,17 +19,16 @@ export function buildOpenApiDocument(): OpenApiSpec {
     openapi: '3.1.0',
     info: {
       title: 'DMPTiFy Music AI API',
-      version: '1.1.0',
+      version: '1.0.0',
       description:
-        'NestJS 12 + MySQL 8 (Prisma 3NF) Backend API cho nền tảng nghe nhạc theo cảm xúc DMPTiFy (CS445), tích hợp Pro Plan & VNPay.',
+        'NestJS 12 + MySQL 8 (Prisma 3NF) Backend API cho nền tảng nghe nhạc theo cảm xúc DMPTiFy (CS445). Phân hệ thanh toán VNPay được tạm hoãn theo phạm vi hiện tại.',
     },
     servers: [{ url: '/', description: 'DMPTiFy Local / Active Origin' }],
     tags: [
       { name: 'Health', description: 'Kiểm tra trạng thái dịch vụ và kết nối MySQL' },
       { name: 'Catalog', description: 'Kho bài hát, Bảng xếp hạng, Karaoke LRC & Playlists' },
       { name: 'Auth & Users', description: 'Đăng ký, Đăng nhập JWT & Google OAuth 2.0' },
-      { name: 'Pro Plan', description: 'Gói DMPTiFy Pro (VIP), quyền lợi, đồng bộ tùy biến Pro Stage & thanh toán VNPay' },
-      { name: 'AI Mood', description: 'Trợ lý phân tích cảm xúc Gemini & Gợi ý BPM' },
+      { name: 'AI Mood', description: 'Trợ lý phân tích cảm xúc Gemini 2.5 Flash & Gợi ý BPM' },
       { name: 'Media', description: 'Quản trị upload audio/cover/lyrics Cloudinary (ADMIN)' },
     ],
     components: {
@@ -38,7 +37,7 @@ export function buildOpenApiDocument(): OpenApiSpec {
           type: 'http',
           scheme: 'bearer',
           bearerFormat: 'JWT',
-          description: 'Bearer JWT trả về từ /api/v1/auth/login, /register hoặc /google',
+          description: 'Bearer JWT trả về từ /api/v1/auth/login hoặc /google',
         },
       },
       schemas: {
@@ -81,37 +80,6 @@ export function buildOpenApiDocument(): OpenApiSpec {
             fullName: { type: 'string', example: 'Nguyễn Tuấn Đạt' },
             role: { type: 'string', enum: ['USER', 'ADMIN'] },
             planTier: { type: 'string', enum: ['FREE', 'VIP'] },
-          },
-        },
-        SubscriptionPlanDto: {
-          type: 'object',
-          properties: {
-            code: { type: 'string', example: 'pro-monthly' },
-            name: { type: 'string', example: 'DMPTiFy Pro · 1 Tháng' },
-            priceVnd: { type: 'integer', example: 49000 },
-            durationDays: { type: 'integer', example: 30 },
-            savingsPercent: { type: 'integer', example: 0 },
-            badgeText: { type: 'string', nullable: true },
-            features: { type: 'array', items: { type: 'string' } },
-          },
-        },
-        ProPreferencesDto: {
-          type: 'object',
-          properties: {
-            transitionStyle: {
-              type: 'string',
-              enum: ['cinematic-dissolve', 'cover-flow-3d', 'soft-fade'],
-            },
-            showMvBackground: { type: 'boolean' },
-            showEdgeLight: { type: 'boolean' },
-            showLyrics: { type: 'boolean' },
-            showClock: { type: 'boolean' },
-            showContinueRail: { type: 'boolean' },
-            showCoverCard: { type: 'boolean' },
-            lowPowerMode: { type: 'boolean' },
-            mvBlur: { type: 'integer', minimum: 0, maximum: 20 },
-            mvDim: { type: 'integer', minimum: 20, maximum: 75 },
-            edgeIntensity: { type: 'integer', minimum: 0, maximum: 100 },
           },
         },
       },
@@ -193,9 +161,10 @@ export function buildOpenApiDocument(): OpenApiSpec {
       '/api/v1/songs/{id}/play': {
         post: {
           tags: ['Catalog'],
-          summary: 'Ghi nhận lượt nghe để cập nhật Bảng xếp hạng',
+          summary: 'Bắt đầu phiên nghe với requestKey idempotent',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', default: 'song-1' } }],
-          responses: { '200': { description: 'Bài hát sau khi tăng playCount' } },
+          requestBody: { required: true, example: { requestKey: '16a09431-5abc-4e02-b542-352a2c327a08' } },
+          responses: { '200': { description: 'ID phiên và ngưỡng thời lượng' } },
         },
       },
       '/api/v1/songs/{id}/like': {
@@ -229,25 +198,28 @@ export function buildOpenApiDocument(): OpenApiSpec {
           tags: ['Catalog'],
           summary: 'Cập nhật danh sách bài hát trong playlist',
           parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string', default: 'pl-1' } }],
-          requestBody: { required: true, example: { songIds: ['song-1', 'song-2'] } },
+          requestBody: { required: true, example: { songIds: ['song-1', 'song-2'], revision: 0 } },
           responses: { '200': { description: 'Playlist sau khi cập nhật' } },
         },
       },
       '/api/v1/auth/register': {
         post: {
           tags: ['Auth & Users'],
-          summary: 'Đăng ký tài khoản mới',
-          requestBody: {
-            required: true,
-            example: {
-              fullName: 'Nguyễn Văn A',
-              email: 'nguyenvana@dtu.edu.vn',
-              password: 'password123',
-            },
-          },
-          responses: { '201': { description: 'Trả accessToken JWT và hồ sơ người dùng' } },
+          summary: 'Yêu cầu mã xác thực đăng ký',
+          requestBody: { required: true, example: { fullName: 'Listener', email: 'listener@example.test', password: 'Sample password', acceptTerms: true } },
+          responses: { '201': { description: 'Challenge xác thực email' } },
         },
       },
+      ...Object.fromEntries([
+        ['verify-email', 'Xác thực email', { challengeId: 'challenge-id', otp: '012345' }],
+        ['resend-otp', 'Gửi lại mã đăng ký', { challengeId: 'challenge-id' }],
+        ['forgot-password', 'Yêu cầu khôi phục mật khẩu', { email: 'listener@example.test' }],
+        ['resend-reset-otp', 'Gửi lại mã khôi phục', { challengeId: 'challenge-id' }],
+        ['reset-password', 'Đặt lại mật khẩu', { challengeId: 'challenge-id', otp: '012345', newPassword: 'New sample password' }],
+      ].map(([path, summary, example]) => [
+        '/api/v1/auth/' + path,
+        { post: { tags: ['Auth & Users'], summary, requestBody: { required: true, example }, responses: { '201': { description: 'Yêu cầu đã xử lý' } } } },
+      ])),
       '/api/v1/auth/login': {
         post: {
           tags: ['Auth & Users'],
@@ -305,78 +277,6 @@ export function buildOpenApiDocument(): OpenApiSpec {
           tags: ['AI Mood'],
           summary: 'Lịch sử trò chuyện cảm xúc gần đây',
           responses: { '200': { description: 'Danh sách AiChatLogRecord' } },
-        },
-      },
-      '/api/v1/pro/plans': {
-        get: {
-          tags: ['Pro Plan'],
-          summary: 'Danh sách các gói DMPTiFy Pro đang mở bán',
-          responses: { '200': { description: 'Mảng SubscriptionPlanDto' } },
-        },
-      },
-      '/api/v1/pro/status': {
-        get: {
-          tags: ['Pro Plan'],
-          summary: 'Trạng thái gói VIP/Pro, quyền lợi và cấu hình Pro Stage hiện tại (hỗ trợ cả Guest & Bearer JWT)',
-          responses: { '200': { description: 'ProStatusDto' } },
-        },
-      },
-      '/api/v1/pro/preferences': {
-        get: {
-          tags: ['Pro Plan'],
-          summary: 'Lấy cấu hình giao diện Pro Stage của người dùng',
-          security: [{ bearerAuth: [] }],
-          responses: { '200': { description: 'ProPreferencesDto' }, '401': { description: 'Chưa xác thực' } },
-        },
-        put: {
-          tags: ['Pro Plan'],
-          summary: 'Lưu và đồng bộ cấu hình Pro Stage lên CSDL',
-          security: [{ bearerAuth: [] }],
-          requestBody: {
-            required: true,
-            example: { transitionStyle: 'cover-flow-3d', mvBlur: 6, mvDim: 40, edgeIntensity: 80 },
-          },
-          responses: { '200': { description: 'ProPreferencesDto đã lưu' } },
-        },
-      },
-      '/api/v1/pro/checkout': {
-        post: {
-          tags: ['Pro Plan'],
-          summary: 'Tạo liên kết thanh toán VNPay theo gói Pro đã chọn (lấy giá từ DB)',
-          security: [{ bearerAuth: [] }],
-          requestBody: {
-            required: false,
-            example: { planCode: 'pro-monthly', locale: 'vn' },
-          },
-          responses: { '201': { description: 'paymentUrl VNPay đã ký HMAC-SHA512 và thông tin gói' } },
-        },
-      },
-      '/api/v1/pro/sandbox/activate': {
-        post: {
-          tags: ['Pro Plan'],
-          summary: 'Xác nhận kích hoạt Pro ngay trong môi trường VNPay Sandbox',
-          security: [{ bearerAuth: [] }],
-          requestBody: {
-            required: false,
-            example: { planCode: 'pro-monthly' },
-          },
-          responses: { '201': { description: 'Hồ sơ User đã nâng VIP, Subscription ACTIVE và trạng thái Pro' } },
-        },
-      },
-      '/api/v1/pro/history': {
-        get: {
-          tags: ['Pro Plan'],
-          summary: 'Lịch sử đăng ký gói Pro và giao dịch thanh toán VNPay của tôi',
-          security: [{ bearerAuth: [] }],
-          responses: { '200': { description: 'subscriptions[] và transactions[]' } },
-        },
-      },
-      '/api/v1/pro/cancel': {
-        post: {
-          tags: ['Pro Plan'],
-          summary: 'Hủy gói đăng ký Pro hiện tại (giữ quyền lợi đến hết chu kỳ đã thanh toán)',
-          security: [{ bearerAuth: [] }],
-          responses: { '201': { description: 'Bản ghi subscription sau hủy và ProStatusDto mới nhất' } },
         },
       },
       '/api/v1/media/upload': {

@@ -24,6 +24,7 @@ export interface JamSongPayload {
 }
 
 export interface JamRoom {
+  revision?: number;
   id: string;
   code: string;
   hostId: string;

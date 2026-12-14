@@ -1,15 +1,13 @@
-'use client';
+﻿'use client';
 
 import { create } from 'zustand';
 import {
-  JamRoomDto,
-  createJamRoomApi,
-  joinJamRoomApi,
-  leaveJamRoomApi,
-  sendJamActionApi,
+  createJamRoomApi, getApiBaseUrl, getJamRoomApi, joinJamRoomApi, leaveJamRoomApi, sendJamActionApi,
+  type JamRoomDto, type JamActionPayload,
 } from '../lib/api-client';
 import { useAudioStore } from './useAudioStore';
-import { Song } from '../types/music';
+import { useAuthStore } from './useAuthStore';
+import type { Song } from '../types/music';
 
 interface JamStore {
   room: JamRoomDto | null;
@@ -18,14 +16,16 @@ interface JamStore {
   myName: string;
   initialCode: string;
   isConnecting: boolean;
+  streamStatus: 'connecting' | 'online' | 'reconnecting';
   error: string | null;
-
   openModal: (code?: string) => void;
   closeModal: () => void;
   setMyName: (name: string) => void;
   createRoom: () => Promise<JamRoomDto | null>;
   joinRoom: (code: string, name?: string) => Promise<boolean>;
   leaveRoom: () => Promise<void>;
+  restoreRoom: (userId: string) => Promise<void>;
+  resetRoom: () => void;
   broadcastPlay: (song: Song, time: number) => Promise<void>;
   broadcastPause: (time: number) => Promise<void>;
   broadcastSeek: (time: number) => Promise<void>;
@@ -34,225 +34,125 @@ interface JamStore {
   broadcastQueueAdd: (song: Song) => Promise<void>;
 }
 
-let eventSourceInstance: EventSource | null = null;
-let lastSyncedSongId: string | null = null;
+let stream: EventSource | null = null;
+let lastSongId: string | null = null;
+const key = (userId: string) => 'dmptify-jam-room:' + userId;
 
-function connectRoomStream(code: string, setRoom: (r: JamRoomDto) => void) {
-  if (eventSourceInstance) {
-    eventSourceInstance.close();
-    eventSourceInstance = null;
-  }
-
-  if (typeof window === 'undefined') return;
-
-  const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
-  const url = `${base}/v1/jam/rooms/${encodeURIComponent(code)}/stream`;
-
-  const es = new EventSource(url);
-  eventSourceInstance = es;
-
-  es.onmessage = (event) => {
-    try {
-      const data = JSON.parse(event.data);
-      if (data && data.code) {
-        const room = data as JamRoomDto;
-        setRoom(room);
-
-        // Auto-sync playback if we are not the host
-        const myId = useJamStore.getState().myMemberId;
-        const isHost = room.hostId === myId;
-
-        if (!isHost && room.currentSong) {
-          const audioState = useAudioStore.getState();
-
-          // Song changed
-          if (room.currentSong.id !== lastSyncedSongId) {
-            lastSyncedSongId = room.currentSong.id;
-            audioState.playSong(room.currentSong as Song);
-            if (typeof room.currentTime === 'number' && room.currentTime > 0) {
-              audioState.seekTo(room.currentTime);
-            }
-          } else {
-            // Play/Pause sync
-            if (room.isPlaying !== audioState.isPlaying) {
-              if (room.isPlaying) audioState.resume();
-              else audioState.pause();
-            }
-
-            // Seek sync on noticeable drift (> 2.5s)
-            if (
-              typeof room.currentTime === 'number' &&
-              Math.abs(audioState.currentTime - room.currentTime) > 2.5
-            ) {
-              audioState.seekTo(room.currentTime);
-            }
-          }
-        }
-      }
-    } catch (e) {
-      console.warn('Jam SSE parse error:', e);
+function connect(code: string, userId: string, update: (room: JamRoomDto) => void) {
+  stream?.close();
+  lastSongId = null;
+  const source = new EventSource(getApiBaseUrl() + '/v1/jam/rooms/' + encodeURIComponent(code) + '/stream',
+    { withCredentials: true });
+  stream = source;
+  source.onopen = () => { if (stream === source) useJamStore.setState({ streamStatus: 'online' }); };
+  source.onerror = () => { if (stream === source) useJamStore.setState({ streamStatus: 'reconnecting' }); };
+  source.onmessage = ({ data }) => {
+    if (stream !== source) return;
+    let message: JamRoomDto & { error?: string };
+    try { message = JSON.parse(data); } catch { return; }
+    if (message.error) {
+      useJamStore.getState().resetRoom();
+      useJamStore.setState({ error: 'Phòng đã đóng hoặc hết hạn.' });
+      return;
     }
-  };
-
-  es.onerror = () => {
-    // SSE will automatically reconnect
+    if (!message.code) return;
+    update(message);
+    const song = message.currentSong;
+    if (message.hostId === userId || !song) return;
+    const audio = useAudioStore.getState();
+    const elapsed = message.isPlaying ? Math.max(0, Date.now() - message.lastUpdated) / 1000 : 0;
+    const position = Math.min(song.duration, message.currentTime + elapsed);
+    if (song.id !== lastSongId || audio.currentSong?.id !== song.id) {
+      lastSongId = song.id;
+      audio.playSong(song as Song);
+      audio.seekTo(position);
+      if (!message.isPlaying) audio.pause();
+    } else {
+      if (message.isPlaying !== audio.isPlaying) {
+        if (message.isPlaying) audio.resume();
+        else audio.pause();
+      }
+      if (Math.abs(audio.currentTime - position) > 2.5) audio.seekTo(position);
+    }
   };
 }
 
 export const useJamStore = create<JamStore>((set, get) => {
-  const defaultMemberId = typeof window !== 'undefined'
-    ? localStorage.getItem('dmptify-jam-member-id') || `mem-${Date.now().toString(36)}`
-    : `mem-${Date.now().toString(36)}`;
-
-  if (typeof window !== 'undefined') {
-    localStorage.setItem('dmptify-jam-member-id', defaultMemberId);
+  const enter = (room: JamRoomDto, userId: string) => {
+    set({ room, myMemberId: userId, streamStatus: 'connecting', error: null });
+    try { sessionStorage.setItem(key(userId), room.code); } catch { /* Optional browser storage. */ }
+    connect(room.code, userId, updated => set({ room: updated }));
+  };
+  let command = Promise.resolve();
+  async function send(action: JamActionPayload) {
+    const { room, myMemberId } = get();
+    if (!room) return;
+    command = command.then(async () => {
+      if (get().room?.id !== room.id || useAuthStore.getState().user?.id !== myMemberId) return;
+      const result = await sendJamActionApi(room.code, action, myMemberId);
+      if (!result.ok && get().room?.id === room.id) set({ error: result.error });
+    });
+    await command;
   }
-
   return {
-    room: null,
-    isModalOpen: false,
-    myMemberId: defaultMemberId,
-    myName: 'Anh Đạt',
-    initialCode: '',
-    isConnecting: false,
-    error: null,
-
+    room: null, isModalOpen: false, myMemberId: '', myName: '', initialCode: '', isConnecting: false,
+    streamStatus: 'connecting', error: null,
     openModal: (code = '') => set({ isModalOpen: true, initialCode: code, error: null }),
     closeModal: () => set({ isModalOpen: false }),
-    setMyName: (name) => set({ myName: name }),
-
+    setMyName: name => set({ myName: name }),
     createRoom: async () => {
+      const user = useAuthStore.getState().user;
+      if (!user) { set({ error: 'Đăng nhập để tạo phòng Jam.' }); return null; }
       set({ isConnecting: true, error: null });
-      const audioState = useAudioStore.getState();
-      const myName = get().myName || 'Nguyễn Tuấn Đạt';
-      const myId = get().myMemberId;
-
-      const res = await createJamRoomApi({
-        hostName: myName,
-        hostId: myId,
-        initialSong: audioState.currentSong,
-        isPlaying: audioState.isPlaying,
-        currentTime: audioState.currentTime,
+      const audio = useAudioStore.getState();
+      const result = await createJamRoomApi({
+        hostId: user.id, hostName: user.fullName, initialSong: audio.currentSong,
       });
-
       set({ isConnecting: false });
-
-      if (res.ok) {
-        set({ room: res.data, isModalOpen: true });
-        lastSyncedSongId = res.data.currentSong?.id ?? null;
-        connectRoomStream(res.data.code, (r) => set({ room: r }));
-        return res.data;
-      } else {
-        set({ error: res.error });
-        return null;
-      }
+      if (!result.ok) { set({ error: result.error }); return null; }
+      if (useAuthStore.getState().user?.id !== user.id) return null;
+      enter(result.data, user.id);
+      if (audio.currentSong && audio.isPlaying) void send({ type: 'PLAY', time: audio.currentTime });
+      return result.data;
     },
-
-    joinRoom: async (code, name) => {
-      const trimmed = code.trim().toUpperCase();
-      if (!trimmed) return false;
-
+    joinRoom: async (code) => {
+      const user = useAuthStore.getState().user;
+      if (!user) { set({ error: 'Đăng nhập để vào phòng Jam.' }); return false; }
       set({ isConnecting: true, error: null });
-      const memberName = name || get().myName || 'Bạn bè';
-      const memberId = get().myMemberId;
-
-      const res = await joinJamRoomApi(trimmed, {
-        memberName,
-        memberId,
-      });
-
+      const result = await joinJamRoomApi(code.trim(), { memberId: user.id, memberName: user.fullName });
       set({ isConnecting: false });
-
-      if (res.ok) {
-        set({ room: res.data, isModalOpen: true });
-        lastSyncedSongId = res.data.currentSong?.id ?? null;
-        connectRoomStream(res.data.code, (r) => set({ room: r }));
-
-        // Sync initial room playback immediately
-        if (res.data.currentSong) {
-          useAudioStore.getState().playSong(res.data.currentSong as Song);
-          if (res.data.currentTime > 0) {
-            useAudioStore.getState().seekTo(res.data.currentTime);
-          }
-        }
-        return true;
-      } else {
-        set({ error: res.error || 'Mã phòng không tồn tại.' });
-        return false;
-      }
+      if (!result.ok) { set({ error: result.error }); return false; }
+      if (useAuthStore.getState().user?.id !== user.id) return false;
+      enter(result.data, user.id);
+      return true;
     },
-
     leaveRoom: async () => {
-      const room = get().room;
+      const { room, myMemberId } = get();
       if (!room) return;
-
-      if (eventSourceInstance) {
-        eventSourceInstance.close();
-        eventSourceInstance = null;
-      }
-
-      await leaveJamRoomApi(room.code, get().myMemberId);
-      set({ room: null, isModalOpen: false });
+      const response = await leaveJamRoomApi(room.code, myMemberId);
+      if (!response.ok) { set({ error: response.error }); return; }
+      try { sessionStorage.removeItem(key(myMemberId)); } catch { /* Optional browser storage. */ }
+      get().resetRoom();
+      set({ isModalOpen: false });
     },
-
-    broadcastPlay: async (song, time) => {
-      const room = get().room;
-      if (!room) return;
-      await sendJamActionApi(
-        room.code,
-        { type: 'PLAY', time, song, senderName: get().myName },
-        get().myMemberId,
-      );
+    resetRoom: () => {
+      stream?.close();
+      stream = null;
+      lastSongId = null;
+      set({ room: null, myMemberId: '', error: null });
     },
-
-    broadcastPause: async (time) => {
-      const room = get().room;
-      if (!room) return;
-      await sendJamActionApi(
-        room.code,
-        { type: 'PAUSE', time, senderName: get().myName },
-        get().myMemberId,
-      );
+    restoreRoom: async userId => {
+      let code: string | null = null;
+      try { code = sessionStorage.getItem(key(userId)); } catch { /* Optional browser storage. */ }
+      if (!code) return;
+      const room = await getJamRoomApi(code);
+      if (room && useAuthStore.getState().user?.id === userId && !get().room) enter(room, userId);
     },
-
-    broadcastSeek: async (time) => {
-      const room = get().room;
-      if (!room) return;
-      await sendJamActionApi(
-        room.code,
-        { type: 'SEEK', time, senderName: get().myName },
-        get().myMemberId,
-      );
-    },
-
-    broadcastTrackChange: async (song) => {
-      const room = get().room;
-      if (!room) return;
-      await sendJamActionApi(
-        room.code,
-        { type: 'TRACK_CHANGE', song, senderName: get().myName },
-        get().myMemberId,
-      );
-    },
-
-    broadcastReaction: async (emoji) => {
-      const room = get().room;
-      if (!room) return;
-      await sendJamActionApi(
-        room.code,
-        { type: 'REACTION', emoji, senderName: get().myName },
-        get().myMemberId,
-      );
-    },
-
-    broadcastQueueAdd: async (song) => {
-      const room = get().room;
-      if (!room) return;
-      await sendJamActionApi(
-        room.code,
-        { type: 'QUEUE_ADD', song, senderName: get().myName },
-        get().myMemberId,
-      );
-    },
+    broadcastPlay: (_song, time) => send({ type: 'PLAY', time }),
+    broadcastPause: time => send({ type: 'PAUSE', time }),
+    broadcastSeek: time => send({ type: 'SEEK', time }),
+    broadcastTrackChange: song => send({ type: 'TRACK_CHANGE', song }),
+    broadcastReaction: emoji => send({ type: 'REACTION', emoji }),
+    broadcastQueueAdd: song => send({ type: 'QUEUE_ADD', song }),
   };
 });

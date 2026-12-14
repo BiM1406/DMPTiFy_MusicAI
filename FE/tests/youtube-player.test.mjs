@@ -108,7 +108,7 @@ test('loadYouTubeIframeApi guards SSR and resolves singleton YT namespace in bro
 test('useAudioStore mergeSongsIntoCatalog upserts catalog, currentSong, queue, chartsCatalog and playSong merges searched tracks', () => {
   const { useAudioStore } = loadTsModule('src/store/useAudioStore.ts');
 
-  const initialSongs = useAudioStore.getState().catalog;
+  const initialSongs = loadTsModule('tests/fixtures/mock-songs.ts').MOCK_SONGS;
   useAudioStore.getState().hydrateFromBackend({
     songs: initialSongs,
     playlists: [
@@ -258,4 +258,121 @@ test('fetchSongLyrics distinguishes Tier-1 synced LRC and Tier-2 plain lyrics re
   assert.equal(tier2.isSynced, false);
   assert.equal(tier2.lines.length, 0);
   assert.equal(tier2.plainLyrics, 'Dòng lời thứ nhất\nDòng lời thứ hai');
+});
+
+test('playback-source classifies YouTube, native audio, and unavailable tracks and capabilities', () => {
+  const src = loadTsModule('src/lib/playback-source.ts');
+
+  // YouTube track remains playable even when audioUrl is empty
+  const ytOnly = { youtubeVideoId: '0SJAzTGh1SE', audioUrl: '' };
+  assert.equal(src.resolveMusicSourceKind(ytOnly), 'YOUTUBE_VIDEO');
+  assert.equal(src.canPlayYouTubeVideo(ytOnly), true);
+  assert.equal(src.canPlayNativeAudio(ytOnly), false);
+  assert.equal(src.canPlaySong(ytOnly), true);
+  assert.equal(src.getPlaybackCapabilities(ytOnly).crossfade, false);
+  assert.equal(src.getPlaybackCapabilities(ytOnly).backgroundPlayback, false);
+
+  const native = { audioUrl: '/audio/song-1.wav' };
+  assert.equal(src.resolveMusicSourceKind(native), 'NATIVE_AUDIO');
+  assert.equal(src.canPlayNativeAudio(native), true);
+  assert.equal(src.getPlaybackCapabilities(native).crossfade, true);
+  assert.equal(src.getPlaybackCapabilities(native).dualDeck, true);
+
+  const unavailable = { audioUrl: '', youtubeVideoId: '' };
+  assert.equal(src.isUnavailable(unavailable), true);
+  assert.equal(src.canPlaySong(unavailable), false);
+});
+
+test('YouTubePlaybackAdapter reuses single player instance, deduplicates ENDED, and maps error codes', async () => {
+  let createdInstances = 0;
+  let latestEvents = null;
+  let currentVideo = null;
+  let currentTime = 0;
+  let rawState = -1;
+
+  const mockYT = {
+    Player: function MockPlayer(_mount, options) {
+      createdInstances += 1;
+      latestEvents = options.events;
+      this.loadVideoById = (id, start = 0) => {
+        currentVideo = id;
+        currentTime = start;
+        rawState = 1;
+      };
+      this.cueVideoById = (id, start = 0) => {
+        currentVideo = id;
+        currentTime = start;
+        rawState = 5;
+      };
+      this.playVideo = () => {
+        rawState = 1;
+      };
+      this.pauseVideo = () => {
+        rawState = 2;
+      };
+      this.stopVideo = () => {
+        rawState = -1;
+      };
+      this.seekTo = (s) => {
+        currentTime = s;
+      };
+      this.setVolume = () => {};
+      this.mute = () => {};
+      this.unMute = () => {};
+      this.isMuted = () => false;
+      this.getCurrentTime = () => currentTime;
+      this.getDuration = () => 255;
+      this.getPlayerState = () => rawState;
+      this.destroy = () => {};
+    },
+    PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+  };
+
+  const host = { replaceChildren: () => {} };
+  const mod = loadTsModule('src/lib/youtube-playback-adapter.ts', {
+    window: { YT: mockYT, location: { origin: 'http://localhost:3000' } },
+    document: { createElement: () => ({ className: '' }) },
+  });
+
+  const adapter = new mod.YouTubePlaybackAdapter();
+  let endedCount = 0;
+  const states = [];
+  let lastError = null;
+
+  adapter.setCallbacks({
+    onStateChange: (s) => states.push(s),
+    onEnded: () => {
+      endedCount += 1;
+    },
+    onError: (code, msg) => {
+      lastError = { code, msg };
+    },
+  });
+
+  adapter.attachHost(host);
+  adapter.loadVideoById('BwWmzRQWex0', 0);
+  await new Promise((r) => setTimeout(r, 10));
+  latestEvents.onReady({ target: adapter['player'] });
+  latestEvents.onStateChange({ target: adapter['player'], data: 1 });
+
+  assert.equal(createdInstances, 1);
+  assert.equal(currentVideo, 'BwWmzRQWex0');
+  assert.equal(adapter.getAdapterState(), 'PLAYING');
+
+  // Switching tracks reuses the exact same YT.Player instance
+  adapter.loadVideoById('0SJAzTGh1SE', 12);
+  assert.equal(createdInstances, 1);
+  assert.equal(currentVideo, '0SJAzTGh1SE');
+  assert.equal(adapter.getCurrentTime(), 12);
+
+  // Duplicate ENDED events in same cycle only dispatch once
+  latestEvents.onStateChange({ target: adapter['player'], data: 0 });
+  latestEvents.onStateChange({ target: adapter['player'], data: 0 });
+  assert.equal(endedCount, 1);
+
+  // Official YouTube error code 150 mapped cleanly
+  latestEvents.onError({ target: adapter['player'], data: 150 });
+  assert.equal(adapter.getAdapterState(), 'ERROR');
+  assert.equal(lastError.code, 150);
+  assert.ok(lastError.msg.includes('nhúng'));
 });

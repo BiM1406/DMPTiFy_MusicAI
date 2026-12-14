@@ -1,7 +1,8 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import type { MoodType } from '../../common/types/domain.types.js';
 import { AppConfigService } from '../../config/env.config.js';
 import type { MoodAnalysisResult } from './mood-fallback.engine.js';
+import { chatError, chatPrompt, geminiEvents, providerError, type ChatTurn } from './conversation-protocol.js';
 
 const ALLOWED_MOODS: ReadonlySet<MoodType> = new Set([
   'chill',
@@ -21,6 +22,7 @@ const DEFAULT_BPM_BY_MOOD: Record<MoodType, number> = {
 
 interface GeminiPart {
   text?: string;
+  thought?: boolean;
   functionCall?: {
     name?: string;
     args?: Record<string, unknown>;
@@ -28,7 +30,9 @@ interface GeminiPart {
 }
 
 interface GeminiGenerateContentResponse {
+  promptFeedback?: { blockReason?: string };
   candidates?: Array<{
+    finishReason?: string;
     content?: {
       parts?: GeminiPart[];
     };
@@ -41,15 +45,79 @@ export class GeminiClient {
 
   constructor(@Inject(AppConfigService) private readonly config: AppConfigService) {}
 
+  async *conversation(turns: ChatTurn[], cancellation: AbortSignal) {
+    const apiKey = this.config.geminiApiKey;
+    const model = this.config.geminiModel.replace(/^models\//, '');
+    const settings = this.config.aiChat;
+    if (!settings.enabled) throw chatError(503, 'AI_CHAT_DISABLED', 'Trợ lý AI đang tắt.');
+    if (!apiKey) throw chatError(503, 'GEMINI_API_KEY_MISSING', 'Trợ lý AI chưa được cấu hình.');
+    if (!/^gemini-[\w.-]+$/.test(model)) {
+      throw chatError(503, 'GEMINI_MODEL_NOT_FOUND', 'Chưa cấu hình model Gemini hợp lệ.');
+    }
+    const timeout = AbortSignal.timeout(settings.timeoutMs);
+    const signal = AbortSignal.any([cancellation, timeout]);
+    const method = settings.streaming ? 'streamGenerateContent?alt=sse' : 'generateContent';
+    try {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: chatPrompt }] },
+          contents: turns.map(turn => ({
+            role: turn.role === 'user' ? 'user' : 'model',
+            parts: [{ text: turn.content }],
+          })),
+          generationConfig: { maxOutputTokens: settings.maxOutputTokens, responseModalities: ['TEXT'] },
+        }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        const reason = payload?.error?.details?.find((detail: { reason?: string }) => detail.reason)?.reason;
+        const error = providerError(response.status, reason);
+        const retryAfter = response.headers.get('Retry-After');
+        if (retryAfter && response.status === 429) {
+          const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : Math.ceil((Date.parse(retryAfter) - Date.now()) / 1000);
+          if (Number.isFinite(seconds) && seconds > 0) {
+            throw new HttpException({ ...error.getResponse() as object, retryAfter: seconds }, error.getStatus());
+          }
+        }
+        throw error;
+      }
+      if (!response.body) throw chatError(502, 'EMPTY_RESPONSE', 'Gemini chưa trả về nội dung.');
+      const events = settings.streaming ? geminiEvents(response.body) : [await response.json()];
+      let received = false;
+      for await (const event of events) {
+        const payload = event as GeminiGenerateContentResponse;
+        const candidate = payload.candidates?.[0];
+        if (payload.promptFeedback?.blockReason ||
+            ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'].includes(candidate?.finishReason ?? '')) {
+          throw chatError(422, 'RESPONSE_BLOCKED', 'Gemini không thể trả lời nội dung này.');
+        }
+        for (const part of candidate?.content?.parts ?? []) {
+          if (!part.thought && part.text) {
+            received = true;
+            yield part.text;
+          }
+        }
+      }
+      if (!received) throw chatError(502, 'EMPTY_RESPONSE', 'Gemini chưa trả về nội dung.');
+    } catch (error) {
+      if (cancellation.aborted || error instanceof HttpException) throw error;
+      if (timeout.aborted) throw chatError(504, 'GEMINI_TIMEOUT', 'Phản hồi mất quá nhiều thời gian.');
+      throw chatError(503, 'NETWORK_ERROR', 'Không thể kết nối đến Gemini.');
+    }
+  }
+
   async analyzeMood(message: string): Promise<MoodAnalysisResult | null> {
     const apiKey = this.config.geminiApiKey?.trim() ?? '';
     if (!apiKey) {
       return null;
     }
 
-    const rawModel = this.config.geminiModel?.trim() || 'gemini-3.8';
-    const model = rawModel.startsWith('gemini') ? rawModel : `gemini-${rawModel}`;
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const model = this.config.geminiModel?.trim().replace(/^models\//, '');
+    if (!model || !this.config.aiChat?.enabled) return null;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
     const requestBody = {
       systemInstruction: {
@@ -111,6 +179,7 @@ export class GeminiClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
         body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(8000),
@@ -133,9 +202,8 @@ export class GeminiClient {
       }
 
       return this.normalizeFunctionArgs(callPart.functionCall.args);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : 'Unknown error';
-      this.logger.warn(`Gemini API error (${reason}); falling back to local engine.`);
+    } catch {
+      this.logger.warn('Gemini request failed for offline recommendations.');
       return null;
     }
   }

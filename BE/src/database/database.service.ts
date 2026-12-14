@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import {
   Inject,
   Injectable,
-  Logger,
+  ConflictException,
+  ServiceUnavailableException,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import {
-  DEFAULT_PRO_PREFERENCES,
   DEMO_USER_ID,
   type AiChatLogRecord,
   type MoodType,
@@ -17,24 +17,16 @@ import {
   type PaymentTransactionRecord,
   type PlanTier,
   type PlaylistDto,
-  type ProTransitionStyleCode,
   type SongDto,
-  type SubscriptionPlanRecord,
-  type SubscriptionStatus,
-  type UserProPreferenceRecord,
   type UserRecord,
   type UserRole,
-  type UserSubscriptionRecord,
 } from '../common/types/domain.types.js';
 import { extractYoutubeVideoId } from '../common/utils/youtube-url.util.js';
 import { AppConfigService } from '../config/env.config.js';
-import { seedPrismaDatabase } from './prisma-seed.helper.js';
+import { originalCatalogAttribution, visibleSongWhere } from './catalog-visibility.js';
 import {
   INITIAL_PLAYLISTS,
-  INITIAL_PRO_SUBSCRIPTION,
-  INITIAL_PRO_USER,
   INITIAL_SONGS,
-  INITIAL_SUBSCRIPTION_PLANS,
   INITIAL_USER,
   INITIAL_USER_LIKED_SONG_IDS,
   MOOD_DEFAULT_COVER,
@@ -91,9 +83,6 @@ interface InMemoryStore {
   playlists: Map<string, InMemoryPlaylistRecord>;
   aiChatLogs: AiChatLogRecord[];
   payments: Map<string, PaymentTransactionRecord>;
-  subscriptionPlans: Map<string, SubscriptionPlanRecord>;
-  subscriptions: Map<string, UserSubscriptionRecord>;
-  proPreferences: Map<string, UserProPreferenceRecord>;
 }
 
 function normalizeSearchText(value: string): string {
@@ -149,71 +138,6 @@ function clonePayment(
   };
 }
 
-function cloneSubscriptionPlan(
-  plan: SubscriptionPlanRecord,
-): SubscriptionPlanRecord {
-  return {
-    ...plan,
-    features: [...plan.features],
-  };
-}
-
-function cloneUserSubscription(
-  sub: UserSubscriptionRecord,
-): UserSubscriptionRecord {
-  return {
-    ...sub,
-    startsAt: new Date(sub.startsAt),
-    expiresAt: new Date(sub.expiresAt),
-    cancelledAt: sub.cancelledAt ? new Date(sub.cancelledAt) : null,
-    createdAt: new Date(sub.createdAt),
-    updatedAt: new Date(sub.updatedAt),
-  };
-}
-
-function cloneUserProPreference(
-  pref: UserProPreferenceRecord,
-): UserProPreferenceRecord {
-  return {
-    ...pref,
-    updatedAt: new Date(pref.updatedAt),
-  };
-}
-
-function clampIntRange(
-  value: unknown,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.min(max, Math.max(min, Math.round(value)));
-}
-
-function toPrismaTransitionStyle(
-  style: ProTransitionStyleCode,
-): 'CINEMATIC_DISSOLVE' | 'COVER_FLOW_3D' | 'SOFT_FADE' {
-  if (style === 'cover-flow-3d') {
-    return 'COVER_FLOW_3D';
-  }
-  if (style === 'soft-fade') {
-    return 'SOFT_FADE';
-  }
-  return 'CINEMATIC_DISSOLVE';
-}
-
-function fromPrismaTransitionStyle(value: string): ProTransitionStyleCode {
-  if (value === 'COVER_FLOW_3D' || value === 'cover-flow-3d') {
-    return 'cover-flow-3d';
-  }
-  if (value === 'SOFT_FADE' || value === 'soft-fade') {
-    return 'soft-fade';
-  }
-  return 'cinematic-dissolve';
-}
-
 function mapSongToDto(
   row: {
     id: string;
@@ -255,7 +179,6 @@ function mapSongToDto(
 function buildInitialStore(includeShowcase = false): InMemoryStore {
   const users = new Map<string, UserRecord>();
   users.set(INITIAL_USER.id, cloneUser(INITIAL_USER));
-  users.set(INITIAL_PRO_USER.id, cloneUser(INITIAL_PRO_USER));
 
   const songs = new Map<string, SeedSongRecord>();
   const seedSongs = includeShowcase ? VPOP_SHOWCASE_SONGS : INITIAL_SONGS;
@@ -264,11 +187,12 @@ function buildInitialStore(includeShowcase = false): InMemoryStore {
   }
 
   const likes = new Map<string, Set<string>>();
-  const initialLikes = includeShowcase
-    ? VPOP_INITIAL_LIKED_SONG_IDS
-    : INITIAL_USER_LIKED_SONG_IDS;
-  likes.set(INITIAL_USER.id, new Set(initialLikes));
-  likes.set(INITIAL_PRO_USER.id, new Set(initialLikes));
+  likes.set(
+    INITIAL_USER.id,
+    new Set(
+      includeShowcase ? VPOP_INITIAL_LIKED_SONG_IDS : INITIAL_USER_LIKED_SONG_IDS,
+    ),
+  );
 
   const playlists = new Map<string, InMemoryPlaylistRecord>();
   const seedPlaylists = includeShowcase
@@ -282,17 +206,6 @@ function buildInitialStore(includeShowcase = false): InMemoryStore {
     });
   }
 
-  const subscriptionPlans = new Map<string, SubscriptionPlanRecord>();
-  for (const plan of INITIAL_SUBSCRIPTION_PLANS) {
-    subscriptionPlans.set(plan.code, cloneSubscriptionPlan(plan));
-  }
-
-  const subscriptions = new Map<string, UserSubscriptionRecord>();
-  subscriptions.set(
-    INITIAL_PRO_SUBSCRIPTION.id,
-    cloneUserSubscription(INITIAL_PRO_SUBSCRIPTION),
-  );
-
   return {
     users,
     songs,
@@ -300,9 +213,6 @@ function buildInitialStore(includeShowcase = false): InMemoryStore {
     playlists,
     aiChatLogs: [],
     payments: new Map(),
-    subscriptionPlans,
-    subscriptions,
-    proPreferences: new Map(),
   };
 }
 
@@ -319,6 +229,8 @@ function deduplicateOrdered(values: string[]): string[] {
 }
 
 function mapPrismaUser(row: {
+  status?: 'ACTIVE' | 'SUSPENDED';
+  sessionVersion?: number;
   id: string;
   email: string;
   passwordHash: string | null;
@@ -332,6 +244,8 @@ function mapPrismaUser(row: {
 }): UserRecord {
   return {
     id: row.id,
+    status: row.status,
+    sessionVersion: row.sessionVersion,
     email: row.email,
     passwordHash: row.passwordHash,
     fullName: row.fullName,
@@ -348,8 +262,6 @@ function mapPrismaPayment(row: {
   id: string;
   txnRef: string;
   userId: string;
-  planCode: string | null;
-  durationDays: number;
   amountVnd: number;
   status: string;
   vnpTransactionNo: string | null;
@@ -367,8 +279,6 @@ function mapPrismaPayment(row: {
     id: row.id,
     txnRef: row.txnRef,
     userId: row.userId,
-    planCode: row.planCode,
-    durationDays: row.durationDays,
     amountVnd: row.amountVnd,
     status: row.status as PaymentStatus,
     vnpTransactionNo: row.vnpTransactionNo,
@@ -378,105 +288,37 @@ function mapPrismaPayment(row: {
   };
 }
 
-function mapPrismaSubscriptionPlan(row: {
-  code: string;
-  name: string;
-  description: string;
-  priceVnd: number;
-  durationDays: number;
-  savingsPercent: number;
-  badgeText: string | null;
-  features: Prisma.JsonValue;
-  isRecommended: boolean;
-  isActive: boolean;
-  sortOrder: number;
-}): SubscriptionPlanRecord {
-  const features = Array.isArray(row.features)
-    ? row.features.filter((item): item is string => typeof item === 'string')
-    : [];
-  return {
-    code: row.code,
-    name: row.name,
-    description: row.description,
-    priceVnd: row.priceVnd,
-    durationDays: row.durationDays,
-    savingsPercent: row.savingsPercent,
-    badgeText: row.badgeText,
-    features,
-    isRecommended: row.isRecommended,
-    isActive: row.isActive,
-    sortOrder: row.sortOrder,
-  };
-}
-
-function mapPrismaUserSubscription(row: {
-  id: string;
-  userId: string;
-  planCode: string;
-  paymentTxnId: string | null;
-  status: string;
-  startsAt: Date;
-  expiresAt: Date;
-  autoRenew: boolean;
-  cancelledAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-}): UserSubscriptionRecord {
-  return {
-    id: row.id,
-    userId: row.userId,
-    planCode: row.planCode,
-    paymentTxnId: row.paymentTxnId,
-    status: row.status as SubscriptionStatus,
-    startsAt: new Date(row.startsAt),
-    expiresAt: new Date(row.expiresAt),
-    autoRenew: row.autoRenew,
-    cancelledAt: row.cancelledAt ? new Date(row.cancelledAt) : null,
-    createdAt: new Date(row.createdAt),
-    updatedAt: new Date(row.updatedAt),
-  };
-}
-
-function mapPrismaProPreference(row: {
-  userId: string;
-  transitionStyle: string;
-  showMvBackground: boolean;
-  showEdgeLight: boolean;
-  showLyrics: boolean;
-  showClock: boolean;
-  showContinueRail: boolean;
-  showCoverCard: boolean;
-  lowPowerMode: boolean;
-  mvBlur: number;
-  mvDim: number;
-  edgeIntensity: number;
-  updatedAt: Date;
-}): UserProPreferenceRecord {
-  return {
-    userId: row.userId,
-    transitionStyle: fromPrismaTransitionStyle(row.transitionStyle),
-    showMvBackground: row.showMvBackground,
-    showEdgeLight: row.showEdgeLight,
-    showLyrics: row.showLyrics,
-    showClock: row.showClock,
-    showContinueRail: row.showContinueRail,
-    showCoverCard: row.showCoverCard,
-    lowPowerMode: row.lowPowerMode,
-    mvBlur: clampIntRange(row.mvBlur, 0, 20, DEFAULT_PRO_PREFERENCES.mvBlur),
-    mvDim: clampIntRange(row.mvDim, 20, 75, DEFAULT_PRO_PREFERENCES.mvDim),
-    edgeIntensity: clampIntRange(
-      row.edgeIntensity,
-      0,
-      100,
-      DEFAULT_PRO_PREFERENCES.edgeIntensity,
-    ),
-    updatedAt: new Date(row.updatedAt),
-  };
-}
-
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(DatabaseService.name);
+  async findPendingRegistration(email: string) {
+    await this.ensureInitialized();
+    return this.prisma?.authOtpChallenge.findUnique({
+      where: { email_purpose: { email, purpose: 'REGISTER' } },
+      select: { passwordHash: true, expiresAt: true, consumedAt: true },
+    });
+  }
+
+  async authDatabase(): Promise<PrismaClient> {
+    return this.requirePrisma();
+  }
+
+  async requirePrisma(): Promise<PrismaClient> {
+    await this.ensureInitialized();
+    if (!this.prisma) {
+      throw new ServiceUnavailableException('MySQL persistence is required');
+    }
+    return this.prisma;
+  }
+
+  async revokeSessions(userId: string): Promise<void> {
+    await this.ensureInitialized();
+    if (this.prisma) {
+      await this.prisma.user.update({ where: { id: userId }, data: { sessionVersion: { increment: 1 } } });
+      return;
+    }
+    const user = this.mem.users.get(userId);
+    if (user) user.sessionVersion = (user.sessionVersion ?? 0) + 1;
+  }
   private mode: DatabaseDriverMode = 'in-memory-fallback';
   private prisma: PrismaClient | null = null;
   private mem: InMemoryStore = buildInitialStore(false);
@@ -505,206 +347,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async initializeDriver(): Promise<void> {
-    const includeShowcase = this.config.nodeEnv !== 'test';
     if (this.config.dbMode === 'memory') {
-      this.mode = 'in-memory-fallback';
-      this.mem = buildInitialStore(includeShowcase);
+      this.mem = buildInitialStore(this.config.nodeEnv !== 'test');
       return;
     }
 
-    const client = new PrismaClient({
-      datasources: {
-        db: {
-          url: this.config.databaseUrl,
-        },
-      },
-    });
-
-    try {
-      await this.withTimeout(
-        (async () => {
-          await client.$connect();
-          const songCount = await client.song.count();
-          if (songCount === 0) {
-            await seedPrismaDatabase(client);
-          } else {
-            await this.ensureSubscriptionPlansInPrisma(client);
-          }
-          if (includeShowcase) {
-            await this.ensureShowcaseSongsInPrisma(client);
-          }
-        })(),
-        2500,
-      );
-      this.prisma = client;
-      this.mode = 'prisma-mysql';
-    } catch (error) {
-      await client.$disconnect().catch(() => undefined);
-      if (this.config.dbMode === 'mysql') {
-        throw error;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `MySQL unreachable or unmigrated (${message}). Using seeded 3NF in-memory fallback.`,
-      );
-      this.prisma = null;
-      this.mode = 'in-memory-fallback';
-      this.mem = buildInitialStore(includeShowcase);
-    }
-  }
-
-  private async ensureSubscriptionPlansInPrisma(
-    client: PrismaClient,
-  ): Promise<void> {
-    try {
-      for (const plan of INITIAL_SUBSCRIPTION_PLANS) {
-        await client.subscriptionPlan.upsert({
-          where: { code: plan.code },
-          update: {
-            name: plan.name,
-            description: plan.description,
-            priceVnd: plan.priceVnd,
-            durationDays: plan.durationDays,
-            savingsPercent: plan.savingsPercent,
-            badgeText: plan.badgeText,
-            features: plan.features,
-            isRecommended: plan.isRecommended,
-            isActive: plan.isActive,
-            sortOrder: plan.sortOrder,
-          },
-          create: {
-            code: plan.code,
-            name: plan.name,
-            description: plan.description,
-            priceVnd: plan.priceVnd,
-            durationDays: plan.durationDays,
-            savingsPercent: plan.savingsPercent,
-            badgeText: plan.badgeText,
-            features: plan.features,
-            isRecommended: plan.isRecommended,
-            isActive: plan.isActive,
-            sortOrder: plan.sortOrder,
-          },
-        });
-      }
-
-      await client.user.upsert({
-        where: { id: INITIAL_PRO_USER.id },
-        update: {},
-        create: {
-          id: INITIAL_PRO_USER.id,
-          email: INITIAL_PRO_USER.email,
-          passwordHash: INITIAL_PRO_USER.passwordHash,
-          fullName: INITIAL_PRO_USER.fullName,
-          avatarUrl: INITIAL_PRO_USER.avatarUrl,
-          googleId: INITIAL_PRO_USER.googleId,
-          role: INITIAL_PRO_USER.role,
-          planTier: INITIAL_PRO_USER.planTier,
-          vipExpiresAt: INITIAL_PRO_USER.vipExpiresAt,
-          createdAt: INITIAL_PRO_USER.createdAt,
-        },
-      });
-
-      await client.userSubscription.upsert({
-        where: { id: INITIAL_PRO_SUBSCRIPTION.id },
-        update: {},
-        create: {
-          id: INITIAL_PRO_SUBSCRIPTION.id,
-          userId: INITIAL_PRO_SUBSCRIPTION.userId,
-          planCode: INITIAL_PRO_SUBSCRIPTION.planCode,
-          paymentTxnId: INITIAL_PRO_SUBSCRIPTION.paymentTxnId,
-          status: INITIAL_PRO_SUBSCRIPTION.status,
-          startsAt: INITIAL_PRO_SUBSCRIPTION.startsAt,
-          expiresAt: INITIAL_PRO_SUBSCRIPTION.expiresAt,
-          autoRenew: INITIAL_PRO_SUBSCRIPTION.autoRenew,
-          cancelledAt: INITIAL_PRO_SUBSCRIPTION.cancelledAt,
-          createdAt: INITIAL_PRO_SUBSCRIPTION.createdAt,
-        },
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `Could not ensure Pro subscription plans in MySQL: ${message}`,
-      );
-    }
-  }
-
-  private async ensureShowcaseSongsInPrisma(
-    client: PrismaClient,
-  ): Promise<void> {
-    try {
-      const legacyIds = INITIAL_SONGS.map((s) => s.id);
-      await client.playlistSong.deleteMany({
-        where: { songId: { in: legacyIds } },
-      });
-      await client.userSongLike.deleteMany({
-        where: { songId: { in: legacyIds } },
-      });
-      await client.song.deleteMany({
-        where: { id: { in: legacyIds } },
-      });
-
-      await client.song.createMany({
-        data: VPOP_SHOWCASE_SONGS.map((song) => ({
-          id: song.id,
-          title: song.title,
-          artist: song.artist,
-          album: song.album,
-          duration: song.duration,
-          audioUrl: song.audioUrl,
-          coverUrl: song.coverUrl,
-          lyricsUrl: song.lyricsUrl || null,
-          mood: song.mood,
-          moodLabel: song.moodLabel,
-          bpm: song.bpm,
-          playCount: song.playCount,
-          isVipOnly: song.isVipOnly,
-          createdAt: song.createdAt,
-        })),
-        skipDuplicates: true,
-      });
-
-      for (const playlist of VPOP_SHOWCASE_PLAYLISTS) {
-        await client.playlist.upsert({
-          where: { id: playlist.id },
-          update: {
-            title: playlist.title,
-            description: playlist.description,
-            mood: playlist.mood,
-          },
-          create: {
-            id: playlist.id,
-            userId: playlist.userId,
-            title: playlist.title,
-            description: playlist.description,
-            coverUrl: playlist.coverUrl,
-            mood: playlist.mood,
-            isAiGenerated: playlist.isAiGenerated,
-            isPublic: playlist.isPublic,
-            createdAt: playlist.createdAt,
-          },
-        });
-
-        await client.playlistSong.deleteMany({
-          where: { playlistId: playlist.id },
-        });
-        if (playlist.songIds.length > 0) {
-          await client.playlistSong.createMany({
-            data: playlist.songIds.map((songId, index) => ({
-              playlistId: playlist.id,
-              songId,
-              position: index,
-            })),
-            skipDuplicates: true,
-          });
-        }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `Could not ensure V-Pop showcase songs in MySQL: ${message}`,
-      );
-    }
+    this.prisma = new PrismaClient({ datasourceUrl: this.config.databaseUrl });
+    this.mode = 'prisma-mysql';
   }
 
   async refreshPlaylistCoversFromFirstSong(): Promise<void> {
@@ -773,33 +422,29 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     connected: boolean;
   }> {
     await this.ensureInitialized();
-    return {
-      driver: 'mysql',
-      mode: this.mode,
-      connected: this.mode === 'prisma-mysql',
-    };
+    let connected = false;
+    if (this.prisma) {
+      try {
+        await this.withTimeout(Promise.all([
+          this.prisma.song.findFirst({ select: { id: true } }),
+          this.prisma.authOtpChallenge.findFirst({ select: { id: true } }),
+          this.prisma.musicSource.findFirst({ select: { id: true } }),
+          this.prisma.listeningSession.findFirst({ select: { id: true } }),
+        ]), 2500);
+        connected = true;
+      } catch {
+        // Readiness can recover when MySQL comes back.
+      }
+    }
+    return { driver: 'mysql', mode: this.mode, connected };
   }
 
   async resetForTesting(): Promise<void> {
+    if (this.config.nodeEnv !== 'test' || this.config.dbMode !== 'memory') {
+      throw new Error('Fixture reset requires explicit in-memory test mode');
+    }
     await this.ensureInitialized();
     this.mem = buildInitialStore(false);
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      const client = this.prisma;
-      await client.$transaction([
-        client.userProPreference.deleteMany(),
-        client.userSubscription.deleteMany(),
-        client.paymentTransaction.deleteMany(),
-        client.aiChatLog.deleteMany(),
-        client.playlistSong.deleteMany(),
-        client.userSongLike.deleteMany(),
-        client.playlist.deleteMany(),
-        client.song.deleteMany(),
-        client.user.deleteMany(),
-        client.subscriptionPlan.deleteMany(),
-      ]);
-      await seedPrismaDatabase(client);
-    }
   }
 
   async findUserById(id: string): Promise<UserRecord | null> {
@@ -907,9 +552,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     await this.ensureInitialized();
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const updated = await this.prisma.user.update({
-        where: { id: userId },
+        where: { id: userId, AND: [{ googleId: null }, { status: 'ACTIVE' }] },
         data: {
           googleId,
+          emailVerifiedAt: new Date(),
           ...(avatarUrl !== undefined ? { avatarUrl } : {}),
         },
       });
@@ -917,7 +563,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
 
     const user = this.mem.users.get(userId);
-    if (!user) {
+    if (!user || user.googleId || user.status === 'SUSPENDED') {
       throw new Error(`User not found: ${userId}`);
     }
     user.googleId = googleId;
@@ -966,10 +612,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     let dtos: SongDto[];
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const rows = await this.prisma.song.findMany({
-        where:
-          moodFilter && moodFilter !== 'all'
-            ? { mood: moodFilter as MoodType }
-            : undefined,
+        where: {
+          ...visibleSongWhere,
+          ...(moodFilter && moodFilter !== 'all' ? { mood: moodFilter as MoodType } : {}),
+        },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         include: effectiveUserId
           ? {
@@ -1022,12 +668,29 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (params?.view === 'library') {
       dtos = dtos.filter((song) => song.liked);
     } else if (params?.view === 'charts') {
-      dtos = [...dtos].sort(
-        (a, b) => b.playCount - a.playCount || a.id.localeCompare(b.id),
-      );
+      if (this.prisma) {
+        const qualified = await this.prisma.listeningSession.groupBy({
+          by: ['songId'], where: { qualifiedAt: { not: null } }, _count: { _all: true },
+        });
+        const counts = new Map(qualified.map(row => [row.songId, row._count._all]));
+        dtos = dtos.map(song => ({ ...song, playCount: counts.get(song.id) ?? 0 }));
+      }
+      dtos = [...dtos].sort((a, b) => b.playCount - a.playCount);
     }
 
     return dtos;
+  }
+
+  async findExistingSongIds(ids: string[]): Promise<Set<string>> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const songs = await this.prisma.song.findMany({
+        where: { id: { in: ids }, ...visibleSongWhere },
+        select: { id: true },
+      });
+      return new Set(songs.map(song => song.id));
+    }
+    return new Set(ids.filter(id => this.mem.songs.has(id)));
   }
 
   async findSongById(
@@ -1039,7 +702,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const row = await this.prisma.song.findUnique({
-        where: { id: songId },
+        where: { id: songId, ...visibleSongWhere },
         include: effectiveUserId
           ? {
               likedByUsers: {
@@ -1076,7 +739,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     userId?: string,
   ): Promise<SongDto> {
     await this.ensureInitialized();
-    const effectiveUserId = userId ?? DEMO_USER_ID;
+    const effectiveUserId = userId ?? (this.config.dbMode === 'memory' ? DEMO_USER_ID : undefined);
     const safeId = input.id.trim().slice(0, 64);
     const safeTitle = input.title.trim().slice(0, 200) || 'Untitled Track';
     const safeArtist = input.artist.trim().slice(0, 200) || 'Unknown Artist';
@@ -1096,48 +759,39 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         ? (input.lyricsUrl?.trim().slice(0, 500) ?? null)
         : undefined;
 
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      try {
-        await this.prisma.song.upsert({
-          where: { id: safeId },
-          update: {
-            title: safeTitle,
-            artist: safeArtist,
-            album: safeAlbum,
-            duration: safeDuration,
-            audioUrl: resolvedAudioUrl,
-            coverUrl: safeCoverUrl,
-            ...(safeLyricsUrl !== undefined
-              ? { lyricsUrl: safeLyricsUrl }
-              : {}),
-            mood: input.mood,
-            moodLabel: safeMoodLabel,
-            bpm: safeBpm,
-          },
-          create: {
-            id: safeId,
-            title: safeTitle,
-            artist: safeArtist,
-            album: safeAlbum,
-            duration: safeDuration,
-            audioUrl: resolvedAudioUrl,
-            coverUrl: safeCoverUrl,
-            lyricsUrl: safeLyricsUrl ?? null,
-            mood: input.mood,
-            moodLabel: safeMoodLabel,
-            bpm: safeBpm,
-            playCount: input.playCount ?? 0,
-            isVipOnly: input.isVipOnly ?? false,
-          },
-        });
-        const persisted = await this.findSongById(safeId, effectiveUserId);
-        if (persisted) {
-          return persisted;
+    if (this.prisma) {
+      const videoId = extractYoutubeVideoId(resolvedAudioUrl);
+      const songId = await this.prisma.$transaction(async tx => {
+        const source = videoId ? await tx.musicSource.findUnique({
+          where: { provider_externalId: { provider: 'youtube', externalId: videoId } },
+        }) : null;
+        if (source?.attribution === originalCatalogAttribution) return source.songId;
+        const legacy = !source && videoId ? await tx.song.findFirst({
+          where: { OR: [{ id: safeId }, { audioUrl: resolvedAudioUrl }] }, orderBy: { id: 'asc' },
+          select: { id: true },
+        }) : null;
+        const id = source?.songId ?? legacy?.id ?? (videoId ? randomUUID() : safeId);
+        const songFields = { title: safeTitle, artist: safeArtist, album: safeAlbum,
+          duration: safeDuration, audioUrl: resolvedAudioUrl, coverUrl: safeCoverUrl,
+          ...(safeLyricsUrl !== undefined ? { lyricsUrl: safeLyricsUrl } : {}),
+          mood: input.mood, moodLabel: safeMoodLabel, bpm: safeBpm };
+        await tx.song.upsert({ where: { id }, update: songFields,
+          create: { id, ...songFields, isVipOnly: input.isVipOnly ?? false } });
+        if (videoId && !source) {
+          await tx.musicSource.create({ data: { songId: id, provider: 'youtube', externalId: videoId,
+            url: resolvedAudioUrl, attribution: 'YouTube playback embed' } });
         }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn(`Prisma upsertSong(${safeId}) failed: ${message}`);
-      }
+        return id;
+      }).catch(async error => {
+        if (!videoId || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+        const source = await this.prisma!.musicSource.findUniqueOrThrow({
+          where: { provider_externalId: { provider: 'youtube', externalId: videoId } },
+        });
+        return source.songId;
+      });
+      const persisted = await this.findSongById(songId, effectiveUserId);
+      if (!persisted) throw new ServiceUnavailableException('Catalog write could not be read back');
+      return persisted;
     }
 
     const existing = this.mem.songs.get(safeId);
@@ -1162,7 +816,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     };
     this.mem.songs.set(safeId, record);
 
-    const userLikes = this.mem.likes.get(effectiveUserId);
+    const userLikes = effectiveUserId ? this.mem.likes.get(effectiveUserId) : undefined;
     const dto = mapSongToDto(
       record,
       userLikes ? userLikes.has(safeId) : false,
@@ -1179,7 +833,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     userId?: string,
   ): Promise<SongDto | null> {
     await this.ensureInitialized();
-    const effectiveUserId = userId ?? DEMO_USER_ID;
+    const effectiveUserId = userId ?? (this.config.dbMode === 'memory' ? DEMO_USER_ID : undefined);
     const resolvedAudioUrl =
       patch.audioUrl?.trim().slice(0, 500) ??
       (patch.youtubeVideoId
@@ -1187,37 +841,31 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         : undefined);
 
     if (this.mode === 'prisma-mysql' && this.prisma) {
-      try {
-        const existing = await this.prisma.song.findUnique({
-          where: { id },
-          select: { id: true },
-        });
-        if (!existing) {
-          return null;
-        }
-        await this.prisma.song.update({
-          where: { id },
-          data: {
-            ...(resolvedAudioUrl !== undefined
-              ? { audioUrl: resolvedAudioUrl }
-              : {}),
-            ...(patch.coverUrl !== undefined
-              ? { coverUrl: patch.coverUrl.trim().slice(0, 500) }
-              : {}),
-            ...(patch.lyricsUrl !== undefined
-              ? { lyricsUrl: patch.lyricsUrl?.trim().slice(0, 500) ?? null }
-              : {}),
-            ...(patch.duration !== undefined
-              ? { duration: Math.max(1, Math.round(patch.duration)) }
-              : {}),
-          },
-        });
-        return this.findSongById(id, effectiveUserId);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn(`Prisma updateSongMedia(${id}) failed: ${message}`);
+      const existing = await this.prisma.song.findUnique({
+        where: { id, ...visibleSongWhere, sources: { none: { attribution: originalCatalogAttribution } } },
+        select: { id: true },
+      });
+      if (!existing) {
         return null;
       }
+      await this.prisma.song.update({
+        where: { id },
+        data: {
+          ...(resolvedAudioUrl !== undefined
+            ? { audioUrl: resolvedAudioUrl }
+            : {}),
+          ...(patch.coverUrl !== undefined
+            ? { coverUrl: patch.coverUrl.trim().slice(0, 500) }
+            : {}),
+          ...(patch.lyricsUrl !== undefined
+            ? { lyricsUrl: patch.lyricsUrl?.trim().slice(0, 500) ?? null }
+            : {}),
+          ...(patch.duration !== undefined
+            ? { duration: Math.max(1, Math.round(patch.duration)) }
+            : {}),
+        },
+      });
+      return this.findSongById(id, effectiveUserId);
     }
 
     const song = this.mem.songs.get(id);
@@ -1248,7 +896,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     await this.ensureInitialized();
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const existing = await this.prisma.song.findUnique({
-        where: { id: songId },
+        where: { id: songId, ...visibleSongWhere },
         select: { id: true },
       });
       if (!existing) {
@@ -1276,7 +924,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     await this.ensureInitialized();
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const song = await this.prisma.song.findUnique({
-        where: { id: songId },
+        where: { id: songId, ...visibleSongWhere },
         select: { id: true },
       });
       if (!song) {
@@ -1313,6 +961,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return { songId, liked: true };
   }
 
+  async setSongLike(userId: string, songId: string, liked: boolean) {
+    await this.ensureInitialized();
+    if (this.prisma) {
+      const song = await this.prisma.song.findUnique({ where: { id: songId, ...visibleSongWhere }, select: { id: true } });
+      if (!song) return null;
+      if (liked) await this.prisma.userSongLike.createMany({ data: { userId, songId }, skipDuplicates: true });
+      else await this.prisma.userSongLike.deleteMany({ where: { userId, songId } });
+      return { songId, liked };
+    }
+    const song = await this.findSongById(songId, userId);
+    if (!song) return null;
+    return song.liked === liked ? { songId, liked } : this.toggleSongLike(userId, songId);
+  }
+
   async listPlaylists(userId?: string): Promise<PlaylistDto[]> {
     await this.ensureInitialized();
     if (this.mode === 'prisma-mysql' && this.prisma) {
@@ -1323,6 +985,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         include: {
           songs: {
+            where: { song: visibleSongWhere },
             orderBy: { position: 'asc' },
             select: { songId: true },
           },
@@ -1340,6 +1003,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           songsCount: songIds.length,
           isAiGenerated: row.isAiGenerated,
           isPublic: row.isPublic,
+          revision: row.revision,
         };
         if (row.mood) {
           dto.mood = row.mood as MoodType;
@@ -1365,6 +1029,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         where: { id: playlistId },
         include: {
           songs: {
+            where: { song: visibleSongWhere },
             orderBy: { position: 'asc' },
             select: { songId: true },
           },
@@ -1384,6 +1049,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         songsCount: songIds.length,
         isAiGenerated: row.isAiGenerated,
         isPublic: row.isPublic,
+        revision: row.revision,
       };
       if (row.mood) {
         dto.mood = row.mood as MoodType;
@@ -1422,7 +1088,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const existingSongs =
         uniqueInputIds.length > 0
           ? await this.prisma.song.findMany({
-              where: { id: { in: uniqueInputIds } },
+              where: { id: { in: uniqueInputIds }, ...visibleSongWhere },
               select: { id: true },
             })
           : [];
@@ -1479,14 +1145,16 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async updatePlaylistSongs(
     playlistId: string,
     songIds: string[],
+    ownerId: string,
+    revision?: number,
   ): Promise<PlaylistDto | null> {
     await this.ensureInitialized();
     const uniqueInputIds = deduplicateOrdered(songIds);
 
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const existingPlaylist = await this.prisma.playlist.findUnique({
-        where: { id: playlistId },
-        select: { id: true },
+        where: { id: playlistId, userId: ownerId },
+        select: { id: true, revision: true },
       });
       if (!existingPlaylist) {
         return null;
@@ -1495,7 +1163,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const existingSongs =
         uniqueInputIds.length > 0
           ? await this.prisma.song.findMany({
-              where: { id: { in: uniqueInputIds } },
+              where: { id: { in: uniqueInputIds }, ...visibleSongWhere },
               select: { id: true },
             })
           : [];
@@ -1505,7 +1173,12 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       );
 
       await this.prisma.$transaction(async (tx) => {
-        await tx.playlistSong.deleteMany({ where: { playlistId } });
+        const changed = await tx.playlist.updateMany({
+          where: { id: playlistId, userId: ownerId, revision: revision ?? existingPlaylist.revision },
+          data: { revision: { increment: 1 } },
+        });
+        if (!changed.count) throw new ConflictException('Playlist changed. Reload it before saving.');
+        await tx.playlistSong.deleteMany({ where: { playlistId, song: visibleSongWhere } });
         if (validSongIds.length > 0) {
           await tx.playlistSong.createMany({
             data: validSongIds.map((songId, index) => ({
@@ -1521,10 +1194,25 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
 
     const playlist = this.mem.playlists.get(playlistId);
-    if (!playlist) {
+    if (!playlist || playlist.userId !== ownerId) {
       return null;
     }
     playlist.songIds = uniqueInputIds.filter((sid) => this.mem.songs.has(sid));
+    return clonePlaylist(playlist);
+  }
+
+  async setPlaylistVisibility(playlistId: string, ownerId: string, isPublic: boolean) {
+    await this.ensureInitialized();
+    if (this.prisma) {
+      const result = await this.prisma.playlist.updateMany({
+        where: { id: playlistId, userId: ownerId },
+        data: { isPublic, revision: { increment: 1 } },
+      });
+      return result.count ? this.findPlaylistById(playlistId) : null;
+    }
+    const playlist = this.mem.playlists.get(playlistId);
+    if (!playlist || playlist.userId !== ownerId) return null;
+    playlist.isPublic = isPublic;
     return clonePlaylist(playlist);
   }
 
@@ -1613,18 +1301,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     txnRef: string;
     userId: string;
     amountVnd: number;
-    planCode?: string | null;
-    durationDays?: number;
   }): Promise<PaymentTransactionRecord> {
     await this.ensureInitialized();
     const id = `pay-${randomUUID()}`;
-    const planCode = input.planCode ?? null;
-    const durationDays =
-      typeof input.durationDays === 'number' &&
-      Number.isFinite(input.durationDays) &&
-      input.durationDays > 0
-        ? Math.round(input.durationDays)
-        : 30;
 
     if (this.mode === 'prisma-mysql' && this.prisma) {
       const row = await this.prisma.paymentTransaction.create({
@@ -1632,8 +1311,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           id,
           txnRef: input.txnRef,
           userId: input.userId,
-          planCode,
-          durationDays,
           amountVnd: input.amountVnd,
           status: 'PENDING',
         },
@@ -1648,8 +1325,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       id,
       txnRef: input.txnRef,
       userId: input.userId,
-      planCode,
-      durationDays,
       amountVnd: input.amountVnd,
       status: 'PENDING',
       vnpTransactionNo: null,
@@ -1682,7 +1357,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     rawIpnPayload: Record<string, unknown>;
     paidStatus: 'PAID' | 'FAILED';
     vipDays?: number;
-    planCode?: string | null;
   }): Promise<{
     outcome:
       | 'NOT_FOUND'
@@ -1691,9 +1365,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       | 'UPDATED_FAILED';
     transaction?: PaymentTransactionRecord;
     user?: UserRecord;
-    subscription?: UserSubscriptionRecord;
   }> {
     await this.ensureInitialized();
+    const vipDays = input.vipDays ?? 30;
 
     if (this.mode === 'prisma-mysql' && this.prisma) {
       return this.prisma.$transaction(async (tx) => {
@@ -1710,46 +1384,26 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           };
         }
 
-        if (input.paidStatus === 'FAILED') {
-          const updatedFailed = await tx.paymentTransaction.update({
-            where: { txnRef: input.txnRef },
-            data: {
-              status: 'FAILED',
-              vnpTransactionNo: input.vnpTransactionNo,
-              rawIpnPayload: input.rawIpnPayload as Prisma.InputJsonValue,
-            },
-          });
-          return {
-            outcome: 'UPDATED_FAILED',
-            transaction: mapPrismaPayment(updatedFailed),
-          };
-        }
-
         const now = new Date();
-        const vipDays = input.vipDays ?? existing.durationDays ?? 30;
-        const resolvedPlanCode =
-          input.planCode ?? existing.planCode ?? 'pro-monthly';
-        const existingUser = await tx.user.findUnique({
-          where: { id: existing.userId },
-        });
-        const baseMs =
-          existingUser?.vipExpiresAt &&
-          existingUser.vipExpiresAt.getTime() > now.getTime()
-            ? existingUser.vipExpiresAt.getTime()
-            : now.getTime();
-        const startsAt = new Date(baseMs);
-        const vipExpiresAt = new Date(baseMs + vipDays * 86_400_000);
-
-        const updatedPaid = await tx.paymentTransaction.update({
-          where: { txnRef: input.txnRef },
+        const claimed = await tx.paymentTransaction.updateMany({
+          where: { txnRef: input.txnRef, status: 'PENDING' },
           data: {
-            status: 'PAID',
-            planCode: existing.planCode ?? resolvedPlanCode,
+            status: input.paidStatus,
             vnpTransactionNo: input.vnpTransactionNo,
             rawIpnPayload: input.rawIpnPayload as Prisma.InputJsonValue,
-            paidAt: now,
+            paidAt: input.paidStatus === 'PAID' ? now : null,
           },
         });
+        if (!claimed.count) return { outcome: 'ALREADY_CONFIRMED' };
+        const updatedPaid = await tx.paymentTransaction.findUniqueOrThrow({ where: { txnRef: input.txnRef } });
+        if (input.paidStatus === 'FAILED') {
+          return { outcome: 'UPDATED_FAILED', transaction: mapPrismaPayment(updatedPaid) };
+        }
+
+        const [lockedUser] = await tx.$queryRaw<{ vipExpiresAt: Date | null }[]>
+          `SELECT vip_expires_at AS vipExpiresAt FROM users WHERE id = ${existing.userId} FOR UPDATE`;
+        const existingUser = lockedUser;
+        const vipExpiresAt = new Date(Math.max(existingUser?.vipExpiresAt?.getTime() ?? 0, now.getTime()) + vipDays * 86_400_000);
 
         const updatedUser = existingUser
           ? await tx.user.update({
@@ -1761,32 +1415,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
             })
           : null;
 
-        let createdSubscription: UserSubscriptionRecord | undefined;
-        const planExists = await tx.subscriptionPlan.findUnique({
-          where: { code: resolvedPlanCode },
-          select: { code: true },
-        });
-        if (planExists) {
-          const subRow = await tx.userSubscription.create({
-            data: {
-              id: `sub-${randomUUID()}`,
-              userId: existing.userId,
-              planCode: resolvedPlanCode,
-              paymentTxnId: updatedPaid.id,
-              status: 'ACTIVE',
-              startsAt,
-              expiresAt: vipExpiresAt,
-              autoRenew: false,
-            },
-          });
-          createdSubscription = mapPrismaUserSubscription(subRow);
-        }
-
         return {
           outcome: 'UPDATED_PAID',
           transaction: mapPrismaPayment(updatedPaid),
           user: updatedUser ? mapPrismaUser(updatedUser) : undefined,
-          subscription: createdSubscription,
         };
       });
     }
@@ -1813,343 +1445,25 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
 
     const now = new Date();
-    const vipDays = input.vipDays ?? payment.durationDays ?? 30;
-    const resolvedPlanCode =
-      input.planCode ?? payment.planCode ?? 'pro-monthly';
-
     payment.status = 'PAID';
-    payment.planCode = payment.planCode ?? resolvedPlanCode;
     payment.vnpTransactionNo = input.vnpTransactionNo;
     payment.rawIpnPayload = { ...input.rawIpnPayload };
     payment.paidAt = now;
 
     const user = this.mem.users.get(payment.userId);
-    let startsAt = now;
-    let vipExpiresAt = new Date(now.getTime() + vipDays * 86_400_000);
     if (user) {
       const baseMs =
         user.vipExpiresAt && user.vipExpiresAt.getTime() > now.getTime()
           ? user.vipExpiresAt.getTime()
           : now.getTime();
-      startsAt = new Date(baseMs);
-      vipExpiresAt = new Date(baseMs + vipDays * 86_400_000);
       user.planTier = 'VIP';
-      user.vipExpiresAt = vipExpiresAt;
-    }
-
-    let createdSubscription: UserSubscriptionRecord | undefined;
-    if (this.mem.subscriptionPlans.has(resolvedPlanCode)) {
-      const sub: UserSubscriptionRecord = {
-        id: `sub-${randomUUID()}`,
-        userId: payment.userId,
-        planCode: resolvedPlanCode,
-        paymentTxnId: payment.id,
-        status: 'ACTIVE',
-        startsAt,
-        expiresAt: vipExpiresAt,
-        autoRenew: false,
-        cancelledAt: null,
-        createdAt: now,
-        updatedAt: now,
-      };
-      this.mem.subscriptions.set(sub.id, sub);
-      createdSubscription = cloneUserSubscription(sub);
+      user.vipExpiresAt = new Date(baseMs + vipDays * 86_400_000);
     }
 
     return {
       outcome: 'UPDATED_PAID',
       transaction: clonePayment(payment),
       user: user ? cloneUser(user) : undefined,
-      subscription: createdSubscription,
     };
-  }
-
-  async listSubscriptionPlans(
-    onlyActive = true,
-  ): Promise<SubscriptionPlanRecord[]> {
-    await this.ensureInitialized();
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      const rows = await this.prisma.subscriptionPlan.findMany({
-        where: onlyActive ? { isActive: true } : undefined,
-        orderBy: [{ sortOrder: 'asc' }, { priceVnd: 'asc' }],
-      });
-      return rows.map(mapPrismaSubscriptionPlan);
-    }
-
-    return Array.from(this.mem.subscriptionPlans.values())
-      .filter((plan) => (onlyActive ? plan.isActive : true))
-      .sort((a, b) => a.sortOrder - b.sortOrder || a.priceVnd - b.priceVnd)
-      .map(cloneSubscriptionPlan);
-  }
-
-  async findSubscriptionPlanByCode(
-    code: string,
-  ): Promise<SubscriptionPlanRecord | null> {
-    await this.ensureInitialized();
-    const normalized = code.trim().toLowerCase();
-    if (!normalized) {
-      return null;
-    }
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      const row = await this.prisma.subscriptionPlan.findUnique({
-        where: { code: normalized },
-      });
-      return row ? mapPrismaSubscriptionPlan(row) : null;
-    }
-
-    const plan = this.mem.subscriptionPlans.get(normalized);
-    return plan ? cloneSubscriptionPlan(plan) : null;
-  }
-
-  async getActiveSubscriptionForUser(
-    userId: string,
-  ): Promise<UserSubscriptionRecord | null> {
-    await this.ensureInitialized();
-    const now = new Date();
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      await this.prisma.userSubscription.updateMany({
-        where: {
-          userId,
-          status: 'ACTIVE',
-          expiresAt: { lte: now },
-        },
-        data: { status: 'EXPIRED' },
-      });
-
-      const row = await this.prisma.userSubscription.findFirst({
-        where: {
-          userId,
-          status: 'ACTIVE',
-          expiresAt: { gt: now },
-        },
-        orderBy: { expiresAt: 'desc' },
-      });
-      return row ? mapPrismaUserSubscription(row) : null;
-    }
-
-    const active: UserSubscriptionRecord[] = [];
-    for (const sub of this.mem.subscriptions.values()) {
-      if (sub.userId !== userId || sub.status !== 'ACTIVE') {
-        continue;
-      }
-      if (sub.expiresAt.getTime() <= now.getTime()) {
-        sub.status = 'EXPIRED';
-        sub.updatedAt = now;
-        continue;
-      }
-      active.push(sub);
-    }
-    active.sort((a, b) => b.expiresAt.getTime() - a.expiresAt.getTime());
-    return active[0] ? cloneUserSubscription(active[0]) : null;
-  }
-
-  async listUserSubscriptions(
-    userId: string,
-    limit = 20,
-  ): Promise<UserSubscriptionRecord[]> {
-    await this.ensureInitialized();
-    const safeLimit = Math.max(1, Math.min(100, limit));
-    const now = new Date();
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      await this.prisma.userSubscription.updateMany({
-        where: {
-          userId,
-          status: 'ACTIVE',
-          expiresAt: { lte: now },
-        },
-        data: { status: 'EXPIRED' },
-      });
-
-      const rows = await this.prisma.userSubscription.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-        take: safeLimit,
-      });
-      return rows.map(mapPrismaUserSubscription);
-    }
-
-    const result: UserSubscriptionRecord[] = [];
-    for (const sub of this.mem.subscriptions.values()) {
-      if (sub.userId !== userId) {
-        continue;
-      }
-      if (sub.status === 'ACTIVE' && sub.expiresAt.getTime() <= now.getTime()) {
-        sub.status = 'EXPIRED';
-        sub.updatedAt = now;
-      }
-      result.push(cloneUserSubscription(sub));
-    }
-    return result
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .slice(0, safeLimit);
-  }
-
-  async listUserPayments(
-    userId: string,
-    limit = 20,
-  ): Promise<PaymentTransactionRecord[]> {
-    await this.ensureInitialized();
-    const safeLimit = Math.max(1, Math.min(100, limit));
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      const rows = await this.prisma.paymentTransaction.findMany({
-        where: { userId },
-        orderBy: { createdAt: 'desc' },
-        take: safeLimit,
-      });
-      return rows.map(mapPrismaPayment);
-    }
-
-    return Array.from(this.mem.payments.values())
-      .filter((txn) => txn.userId === userId)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .slice(0, safeLimit)
-      .map(clonePayment);
-  }
-
-  async cancelActiveSubscription(
-    userId: string,
-  ): Promise<UserSubscriptionRecord | null> {
-    await this.ensureInitialized();
-    const now = new Date();
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      const latest = await this.prisma.userSubscription.findFirst({
-        where: {
-          userId,
-          status: 'ACTIVE',
-          expiresAt: { gt: now },
-        },
-        orderBy: { expiresAt: 'desc' },
-      });
-      if (!latest) {
-        return null;
-      }
-      const updated = await this.prisma.userSubscription.update({
-        where: { id: latest.id },
-        data: {
-          status: 'CANCELLED',
-          autoRenew: false,
-          cancelledAt: now,
-        },
-      });
-      return mapPrismaUserSubscription(updated);
-    }
-
-    const active = Array.from(this.mem.subscriptions.values())
-      .filter(
-        (sub) =>
-          sub.userId === userId &&
-          sub.status === 'ACTIVE' &&
-          sub.expiresAt.getTime() > now.getTime(),
-      )
-      .sort((a, b) => b.expiresAt.getTime() - a.expiresAt.getTime());
-
-    const target = active[0];
-    if (!target) {
-      return null;
-    }
-    target.status = 'CANCELLED';
-    target.autoRenew = false;
-    target.cancelledAt = now;
-    target.updatedAt = now;
-    return cloneUserSubscription(target);
-  }
-
-  async getUserProPreference(userId: string): Promise<UserProPreferenceRecord> {
-    await this.ensureInitialized();
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      const row = await this.prisma.userProPreference.findUnique({
-        where: { userId },
-      });
-      if (row) {
-        return mapPrismaProPreference(row);
-      }
-      return {
-        userId,
-        ...DEFAULT_PRO_PREFERENCES,
-        updatedAt: new Date(),
-      };
-    }
-
-    const existing = this.mem.proPreferences.get(userId);
-    if (existing) {
-      return cloneUserProPreference(existing);
-    }
-    return {
-      userId,
-      ...DEFAULT_PRO_PREFERENCES,
-      updatedAt: new Date(),
-    };
-  }
-
-  async upsertUserProPreference(
-    userId: string,
-    patch: Partial<Omit<UserProPreferenceRecord, 'userId' | 'updatedAt'>>,
-  ): Promise<UserProPreferenceRecord> {
-    await this.ensureInitialized();
-    const current = await this.getUserProPreference(userId);
-    const merged: UserProPreferenceRecord = {
-      userId,
-      transitionStyle: patch.transitionStyle ?? current.transitionStyle,
-      showMvBackground: patch.showMvBackground ?? current.showMvBackground,
-      showEdgeLight: patch.showEdgeLight ?? current.showEdgeLight,
-      showLyrics: patch.showLyrics ?? current.showLyrics,
-      showClock: patch.showClock ?? current.showClock,
-      showContinueRail: patch.showContinueRail ?? current.showContinueRail,
-      showCoverCard: patch.showCoverCard ?? current.showCoverCard,
-      lowPowerMode: patch.lowPowerMode ?? current.lowPowerMode,
-      mvBlur: clampIntRange(patch.mvBlur, 0, 20, current.mvBlur),
-      mvDim: clampIntRange(patch.mvDim, 20, 75, current.mvDim),
-      edgeIntensity: clampIntRange(
-        patch.edgeIntensity,
-        0,
-        100,
-        current.edgeIntensity,
-      ),
-      updatedAt: new Date(),
-    };
-
-    if (this.mode === 'prisma-mysql' && this.prisma) {
-      const prismaStyle = toPrismaTransitionStyle(merged.transitionStyle);
-      const saved = await this.prisma.userProPreference.upsert({
-        where: { userId },
-        update: {
-          transitionStyle: prismaStyle,
-          showMvBackground: merged.showMvBackground,
-          showEdgeLight: merged.showEdgeLight,
-          showLyrics: merged.showLyrics,
-          showClock: merged.showClock,
-          showContinueRail: merged.showContinueRail,
-          showCoverCard: merged.showCoverCard,
-          lowPowerMode: merged.lowPowerMode,
-          mvBlur: merged.mvBlur,
-          mvDim: merged.mvDim,
-          edgeIntensity: merged.edgeIntensity,
-        },
-        create: {
-          userId,
-          transitionStyle: prismaStyle,
-          showMvBackground: merged.showMvBackground,
-          showEdgeLight: merged.showEdgeLight,
-          showLyrics: merged.showLyrics,
-          showClock: merged.showClock,
-          showContinueRail: merged.showContinueRail,
-          showCoverCard: merged.showCoverCard,
-          lowPowerMode: merged.lowPowerMode,
-          mvBlur: merged.mvBlur,
-          mvDim: merged.mvDim,
-          edgeIntensity: merged.edgeIntensity,
-        },
-      });
-      return mapPrismaProPreference(saved);
-    }
-
-    this.mem.proPreferences.set(userId, cloneUserProPreference(merged));
-    return cloneUserProPreference(merged);
   }
 }

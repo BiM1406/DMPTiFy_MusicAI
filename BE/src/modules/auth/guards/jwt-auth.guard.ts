@@ -1,5 +1,6 @@
 import {
   Inject,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
   type CanActivate,
@@ -9,13 +10,18 @@ import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from '../../../common/decorators/auth.decorators.js';
 import type { AuthenticatedUser } from '../../../common/types/domain.types.js';
 import { DatabaseService } from '../../../database/database.service.js';
+import { AppConfigService } from '../../../config/env.config.js';
+import { SESSION_COOKIE } from '../session-cookie.js';
 import { toAuthenticatedUser } from '../auth.mapper.js';
 import { JwtTokenService } from '../jwt.service.js';
 
 interface RequestWithUser {
   headers?: {
     authorization?: string;
+    cookie?: string;
+    origin?: string;
   };
+  method?: string;
   user?: AuthenticatedUser;
 }
 
@@ -25,6 +31,7 @@ export class JwtAuthGuard implements CanActivate {
     @Inject(Reflector) private readonly reflector: Reflector,
     @Inject(JwtTokenService) private readonly jwtService: JwtTokenService,
     @Inject(DatabaseService) private readonly database: DatabaseService,
+    @Inject(AppConfigService) private readonly config: AppConfigService,
   ) {}
 
   private extractBearerToken(authHeader?: string): string | null {
@@ -42,7 +49,12 @@ export class JwtAuthGuard implements CanActivate {
     ]);
 
     const request = context.switchToHttp().getRequest<RequestWithUser>();
-    const token = this.extractBearerToken(request.headers?.authorization);
+    const bearer = this.extractBearerToken(request.headers?.authorization);
+    const cookie = request.headers?.cookie?.split(';')
+      .map(value => value.trim())
+      .find(value => value.startsWith(SESSION_COOKIE + '='))
+      ?.slice(SESSION_COOKIE.length + 1);
+    const token = bearer ?? cookie;
 
     if (!token) {
       if (isPublic) {
@@ -51,26 +63,24 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Authorization Bearer token is required');
     }
 
-    try {
-      const claims = this.jwtService.verify(token);
-      const latestUser = await this.database.findUserById(claims.sub);
-      if (!latestUser) {
-        if (isPublic) {
-          return true;
-        }
-        throw new UnauthorizedException('Authenticated user no longer exists');
-      }
-
-      request.user = toAuthenticatedUser(latestUser);
-      return true;
-    } catch (error) {
-      if (isPublic) {
-        return true;
-      }
-      if (error instanceof UnauthorizedException) {
-        throw error;
-      }
-      throw new UnauthorizedException('Invalid or expired authentication token');
+    if (!bearer && !['GET', 'HEAD', 'OPTIONS'].includes(request.method ?? 'GET') &&
+        request.headers?.origin !== new URL(this.config.frontendUrl).origin) {
+      throw new ForbiddenException('Invalid session request origin');
     }
+    let claims: ReturnType<JwtTokenService['verify']>;
+    try {
+      claims = this.jwtService.verify(token);
+    } catch (error) {
+      if (isPublic) return true;
+      throw error;
+    }
+    const latestUser = await this.database.findUserById(claims.sub);
+    if (!latestUser || latestUser.status === 'SUSPENDED' ||
+        (claims.sv ?? 0) !== (latestUser.sessionVersion ?? 0)) {
+      if (isPublic) return true;
+      throw new UnauthorizedException('Authenticated session is revoked');
+    }
+    request.user = toAuthenticatedUser(latestUser);
+    return true;
   }
 }

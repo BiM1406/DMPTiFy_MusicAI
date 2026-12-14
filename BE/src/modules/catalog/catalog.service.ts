@@ -165,12 +165,13 @@ export class CatalogService {
 
     const query = (params.q ?? params.query)?.trim() || undefined;
 
-    const localSongs = await this.database.listSongs({
+    const allowedVip = await this.hasVip(effectiveUserId);
+    const localSongs = (await this.database.listSongs({
       mood,
       query,
       view: view || undefined,
       userId: effectiveUserId,
-    });
+    })).filter(song => allowedVip || !song.isVipOnly);
 
     if (
       query &&
@@ -179,6 +180,7 @@ export class CatalogService {
       localSongs.length < 5 &&
       this.youTubeMusic &&
       this.config &&
+      this.config.youtubeApiKey.length > 0 &&
       this.config.nodeEnv !== 'test'
     ) {
       const validMood =
@@ -205,7 +207,7 @@ export class CatalogService {
             merged.push(ytSong);
           }
         }
-        return merged;
+        return merged.filter(song => allowedVip || !song.isVipOnly);
       }
     }
 
@@ -222,6 +224,7 @@ export class CatalogService {
     const ytSongs =
       this.youTubeMusic &&
       this.config &&
+      this.config.youtubeApiKey.length > 0 &&
       this.config.nodeEnv !== 'test'
         ? await this.youTubeMusic.searchAndCacheTracks(trimmed, {
             userId: effectiveUserId,
@@ -241,15 +244,13 @@ export class CatalogService {
         merged.push(localSong);
       }
     }
-    return merged;
+    const allowedVip = await this.hasVip(effectiveUserId);
+    return merged.filter(song => allowedVip || !song.isVipOnly);
   }
 
   async resolveEmbeddable(songId: string, authUserId?: string): Promise<SongDto> {
     const effectiveUserId = authUserId;
-    const song = await this.database.findSongById(songId, effectiveUserId);
-    if (!song) {
-      throw new NotFoundException(`Song ${songId} not found`);
-    }
+    const song = await this.getSongById(songId, effectiveUserId);
     if (!this.youTubeMusic) {
       return song;
     }
@@ -289,18 +290,40 @@ export class CatalogService {
   }
 
   async getCharts(authUserId?: string): Promise<SongDto[]> {
-    return this.database.listSongs({
+    const allowedVip = await this.hasVip(authUserId);
+    return (await this.database.listSongs({
       view: 'charts',
       userId: authUserId,
-    });
+    })).filter(song => allowedVip || !song.isVipOnly);
+  }
+
+  private async hasVip(userId?: string) {
+    if (!userId) return false;
+    const user = await this.database.findUserById(userId);
+    return user?.planTier === 'VIP' && !!user.vipExpiresAt && user.vipExpiresAt.getTime() > Date.now();
   }
 
   async getSongById(id: string, authUserId?: string): Promise<SongDto> {
     const song = await this.database.findSongById(id, authUserId);
-    if (!song) {
+    if (!song || (song.isVipOnly && !await this.hasVip(authUserId))) {
       throw new NotFoundException(`Song ${id} not found`);
     }
     return song;
+  }
+
+  async getSongSources(id: string, userId?: string) {
+    const song = await this.getSongById(id, userId);
+    const db = await this.database.requirePrisma();
+    const row = await db.song.findUniqueOrThrow({
+      where: { id },
+      select: {
+        sources: { orderBy: [{ provider: 'asc' }, { externalId: 'asc' }],
+          select: { provider: true, externalId: true, url: true, lyricsUrl: true, attribution: true } },
+        artists: { orderBy: [{ position: 'asc' }, { artistId: 'asc' }],
+          select: { artist: { select: { id: true, name: true } } } },
+      },
+    });
+    return { songId: song.id, artistLabel: song.artist, artists: row.artists.map(link => link.artist), sources: row.sources };
   }
 
   private async loadRawLrc(songId: string): Promise<string | null> {
@@ -309,8 +332,8 @@ export class CatalogService {
     }
 
     const candidatePaths = [
-      path.resolve(process.cwd(), 'FE/public/lyrics', `${songId}.lrc`),
-      path.resolve(process.cwd(), '../FE/public/lyrics', `${songId}.lrc`),
+      path.resolve(process.cwd(), 'FE/tests/fixtures/lyrics', `${songId}.lrc`),
+      path.resolve(process.cwd(), '../FE/tests/fixtures/lyrics', `${songId}.lrc`),
     ];
 
     for (const candidatePath of candidatePaths) {
@@ -327,8 +350,9 @@ export class CatalogService {
     return FALLBACK_LRC[songId] ?? null;
   }
 
-  async getSongLyrics(id: string): Promise<SongLyricsResponse> {
-    if (id.startsWith('song-')) {
+  async getSongLyrics(id: string, userId?: string): Promise<SongLyricsResponse> {
+    const song = await this.getSongById(id, userId);
+    if ((this.config?.nodeEnv ?? process.env.NODE_ENV) === 'test' && id.startsWith('song-')) {
       const rawLrc = await this.loadRawLrc(id);
       if (rawLrc) {
         return {
@@ -339,11 +363,6 @@ export class CatalogService {
           lines: parseLrcLines(rawLrc),
         };
       }
-    }
-
-    const song = await this.database.findSongById(id);
-    if (!song) {
-      throw new NotFoundException(`Lyrics for song ${id} not found`);
     }
 
     const now = Date.now();
@@ -390,7 +409,14 @@ export class CatalogService {
   }
 
   async getPlaylists(authUserId?: string): Promise<PlaylistDto[]> {
-    return this.database.listPlaylists(authUserId ?? DEMO_USER_ID);
+    return this.database.listPlaylists(authUserId);
+  }
+
+  async setLike(id: string, userId: string, liked: unknown) {
+    if (typeof liked !== 'boolean') throw new BadRequestException('liked must be a boolean');
+    const result = await this.database.setSongLike(userId, id, liked);
+    if (!result) throw new NotFoundException('Song not found');
+    return result;
   }
 
   private async validateAndDeduplicateSongIds(songIds: unknown): Promise<string[]> {
@@ -410,15 +436,15 @@ export class CatalogService {
         continue;
       }
 
-      const song = await this.database.findSongById(normalized);
-      if (!song) {
-        throw new BadRequestException(`Song ${normalized} does not exist`);
-      }
-
       seen.add(normalized);
       uniqueIds.push(normalized);
     }
 
+    if (uniqueIds.length > 0) {
+      const existing = await this.database.findExistingSongIds(uniqueIds);
+      const missing = uniqueIds.find(id => !existing.has(id));
+      if (missing) throw new BadRequestException('Song ' + missing + ' does not exist');
+    }
     return uniqueIds;
   }
 
@@ -430,6 +456,11 @@ export class CatalogService {
 
     if (dto.mood !== undefined && !VALID_MOODS.has(dto.mood)) {
       throw new BadRequestException(`Invalid mood: ${String(dto.mood)}`);
+    }
+    if ((dto.description !== undefined && (typeof dto.description !== 'string' || dto.description.length > 2000)) ||
+        (dto.coverUrl !== undefined && (typeof dto.coverUrl !== 'string' || dto.coverUrl.length > 500 ||
+          (!dto.coverUrl.startsWith('/covers/') && !/^https:\/\//i.test(dto.coverUrl))))) {
+      throw new BadRequestException('Invalid playlist description or cover URL');
     }
 
     const songIds =
@@ -449,27 +480,32 @@ export class CatalogService {
           : {}),
       mood: dto.mood,
       isAiGenerated: false,
-      isPublic: true,
+      isPublic: false,
       songIds,
     });
   }
 
-  async updatePlaylistSongs(id: string, songIds: string[]): Promise<PlaylistDto> {
+  async updatePlaylistSongs(id: string, songIds: string[], ownerId: string, revision?: number): Promise<PlaylistDto> {
     if (!Array.isArray(songIds)) {
       throw new BadRequestException('songIds must be an array of song IDs');
     }
 
-    const existing = await this.database.findPlaylistById(id);
-    if (!existing) {
-      throw new NotFoundException(`Playlist ${id} not found`);
-    }
-
     const uniqueSongIds = await this.validateAndDeduplicateSongIds(songIds);
-    const updated = await this.database.updatePlaylistSongs(id, uniqueSongIds);
+    if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) {
+      throw new BadRequestException('Invalid playlist revision');
+    }
+    const updated = await this.database.updatePlaylistSongs(id, uniqueSongIds, ownerId, revision);
     if (!updated) {
       throw new NotFoundException(`Playlist ${id} not found`);
     }
 
     return updated;
+  }
+
+  async setPlaylistVisibility(id: string, ownerId: string, visibility: unknown) {
+    if (visibility !== 'PRIVATE' && visibility !== 'PUBLIC') throw new BadRequestException('Invalid visibility');
+    const playlist = await this.database.setPlaylistVisibility(id, ownerId, visibility === 'PUBLIC');
+    if (!playlist) throw new NotFoundException('Playlist not found');
+    return playlist;
   }
 }

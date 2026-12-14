@@ -42,7 +42,7 @@ flowchart TD
         AudioService["Audio Streaming Engine"]
         PaymentService["Payment & Subscription Module"]
         Webhook["VNPay IPN Receiver (HMAC-SHA512)"]
-        DB[(PostgreSQL / MongoDB Database)]
+        DB[(MySQL / Prisma)]
     end
 
     subgraph ExternalIntegrations ["Phân Hệ Tích Hợp Ngoại Vi (Trọng Tâm CS445)"]
@@ -101,6 +101,25 @@ flowchart TD
 | **Buổi 8** | **Thứ Bảy, 12/12/2026** | **`12_Reflection Document`**, **`Tóm tắt báo cáo`**, Hoàn thiện | Đóng gói nghiệm thu, demo Webhook VNPay + AI Gemini và bảo vệ đồ án | ⏳ Chờ |
 
 ---
+
+## Chạy dự án với MySQL hiện có
+
+Dùng Node.js 24 và npm. Tạo `.env` ở root từ `.env.example` nếu chưa có. Cập nhật `DATABASE_URL` cho database MySQL đang chạy và đặt `JWT_SECRET`. Với production, dùng secret ngẫu nhiên tối thiểu 32 ký tự và đặt `NODE_ENV=production` khi chạy backend. Cấu hình `FRONTEND_URL` theo origin của frontend và `NEXT_PUBLIC_API_URL` theo địa chỉ API mà trình duyệt truy cập được.
+
+```powershell
+npm.cmd --prefix FE ci
+npm.cmd --prefix BE ci
+npm.cmd run db:validate
+npm.cmd run db:generate
+npm.cmd run db:status
+npm.cmd run dev
+```
+
+Mở [frontend](http://localhost:3000). Backend dùng cổng mặc định 3001 và kiểm tra MySQL tại `/api/v1/health/ready`. Có thể chạy riêng bằng `npm.cmd run dev:fe` và `npm.cmd run dev:be`.
+
+Dùng `npm.cmd run build`, `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd test` và `npm.cmd run test:e2e` để xác minh. E2E MySQL chỉ bật khi chỉ định riêng schema kiểm thử. Các lệnh khởi động ứng dụng dùng MySQL được cấu hình sẵn.
+
+[Cấu hình](docs/refactor/ENVIRONMENT_CONFIGURATION.md) · [Database First](docs/refactor/DATABASE_FIRST_INTEGRATION.md) · [Kết quả kiểm thử](docs/refactor/FINAL_TEST_REPORT.md)
 
 ## 📂 6. Cấu Trúc Thư Mục Dự Án (Repository Structure)
 

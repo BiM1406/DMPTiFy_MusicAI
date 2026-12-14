@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { type INestApplication } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import request from 'supertest';
-import type { App } from 'supertest/types';
+import type { Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module.js';
 import { AppConfigService } from '../src/config/env.config.js';
@@ -12,7 +12,7 @@ import { VnpaySigner } from '../src/modules/billing/vnpay.signer.js';
 import { NotificationsService } from '../src/modules/notifications/notifications.service.js';
 
 describe('CS445 5-Pillar Architecture (e2e)', () => {
-  let app: INestApplication<App>;
+  let app: INestApplication<Server>;
   let database: DatabaseService;
   let notifications: NotificationsService;
   let vnpaySigner: VnpaySigner;
@@ -29,6 +29,8 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
     CLOUDINARY_CLOUD_NAME: '',
     CLOUDINARY_API_KEY: '',
     CLOUDINARY_API_SECRET: '',
+    VNPAY_TMN_CODE: 'TEST_PILLARS',
+    VNPAY_HASH_SECRET: 'UNIT_TEST_PILLARS_VNPAY_SECRET',
   };
 
   beforeAll(async () => {
@@ -68,6 +70,14 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
     }
   });
 
+  async function listenerToken() {
+    const email = 'pillars-listener@example.test';
+    const password = 'isolated test password';
+    await database.createUser({ email, fullName: 'Test listener', passwordHash: await passwordService.hash(password) });
+    const response = await request(app.getHttpServer()).post('/api/v1/auth/login').send({ email, password }).expect(200);
+    return 'Bearer ' + response.body.data.accessToken;
+  }
+
   it('Pillar 1 (Health): GET /api/v1/health reports service and in-memory database health', async () => {
     const res = await request(app.getHttpServer()).get('/api/v1/health').expect(200);
 
@@ -85,7 +95,8 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
     });
   });
 
-  it('Pillar 2 (Catalog & Playlists): filters songs, records plays to reorder charts, toggles likes, serves lyrics, and manages playlists', async () => {
+  it('Pillar 2 (Catalog & Playlists): filters songs, protects play counts, toggles likes, serves lyrics, and manages private playlists', async () => {
+    const authorization = await listenerToken();
     const listRes = await request(app.getHttpServer()).get('/api/v1/songs').expect(200);
     expect(listRes.body.success).toBe(true);
     expect(listRes.body.data).toHaveLength(5);
@@ -109,24 +120,20 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
     const initialIds = initialCharts.body.data.map((s: { id: string }) => s.id);
     expect(initialIds).toEqual(['song-1', 'song-2', 'song-3', 'song-4', 'song-5']);
 
-    // Increment song-5 from 720 -> 841 so it overtakes song-4 (840) in charts
-    const firstPlay = await request(app.getHttpServer())
+    await request(app.getHttpServer())
       .post('/api/v1/songs/song-5/play')
-      .expect(200);
-    expect(firstPlay.body.data.playCount).toBe(721);
-
-    for (let i = 0; i < 120; i++) {
-      await request(app.getHttpServer()).post('/api/v1/songs/song-5/play').expect(200);
-    }
+      .set('Authorization', authorization).send({ requestKey: 'memory-cannot-record-real-plays' })
+      .expect(503);
 
     const updatedCharts = await request(app.getHttpServer())
       .get('/api/v1/songs/charts')
       .expect(200);
     const updatedIds = updatedCharts.body.data.map((s: { id: string }) => s.id);
-    expect(updatedIds.indexOf('song-5')).toBeLessThan(updatedIds.indexOf('song-4'));
+    expect(updatedIds).toEqual(initialIds);
 
     const likeRes = await request(app.getHttpServer())
       .post('/api/v1/songs/song-2/like')
+      .set('Authorization', authorization)
       .expect(200);
     expect(likeRes.body).toEqual({
       success: true,
@@ -135,6 +142,7 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
 
     const unlikeRes = await request(app.getHttpServer())
       .post('/api/v1/songs/song-2/like')
+      .set('Authorization', authorization)
       .expect(200);
     expect(unlikeRes.body).toEqual({
       success: true,
@@ -177,6 +185,7 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
 
     const createdPlaylist = await request(app.getHttpServer())
       .post('/api/v1/playlists')
+      .set('Authorization', authorization)
       .send({
         title: 'E2E Chill Mix',
         description: 'Playlist created during E2E suite',
@@ -190,25 +199,27 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
 
     const playlistsAfter = await request(app.getHttpServer())
       .get('/api/v1/playlists')
+      .set('Authorization', authorization)
       .expect(200);
     expect(playlistsAfter.body.data).toHaveLength(5);
   });
 
-  it('Pillar 3 (Auth & RBAC): handles register, login, mock-google, /me guards (401/200), and ADMIN RBAC on media upload (403/201)', async () => {
+  it('Pillar 3 (Auth & RBAC): handles password login, mock-google, /me guards (401/200), and ADMIN RBAC on media upload (403/201)', async () => {
     await request(app.getHttpServer()).get('/api/v1/auth/me').expect(401);
     await request(app.getHttpServer()).get('/api/v1/users/me').expect(401);
 
-    const regRes = await request(app.getHttpServer())
-      .post('/api/v1/auth/register')
-      .send({
+    const account = {
         email: 'nguyenvana@dtu.edu.vn',
         password: 'password123',
         fullName: 'Nguyễn Văn A',
-      })
-      .expect(201);
-    expect(regRes.body.success).toBe(true);
-    expect(regRes.body.data.user.role).toBe('USER');
-    const userToken = regRes.body.data.accessToken as string;
+      };
+    await database.createUser({
+      email: account.email, fullName: account.fullName,
+      passwordHash: await passwordService.hash(account.password),
+    });
+    const session = await request(app.getHttpServer()).post('/api/v1/auth/login')
+      .send({ email: account.email, password: account.password }).expect(200);
+    const userToken = session.body.data.accessToken as string;
 
     const loginRes = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -278,9 +289,11 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
   });
 
   it('Pillar 4 (AI Mood Engine): POST /api/v1/ai/chat analyzes mood, recommends songs, and writes to /api/v1/ai/history', async () => {
+    const authorization = await listenerToken();
     const prompt = 'Hôm nay mưa buồn, áp lực thi cử mệt mỏi quá...';
     const chatRes = await request(app.getHttpServer())
       .post('/api/v1/ai/chat')
+      .set('Authorization', authorization)
       .send({ message: prompt, createPlaylist: true })
       .expect(201);
 
@@ -296,6 +309,7 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
 
     const historyRes = await request(app.getHttpServer())
       .get('/api/v1/ai/history')
+      .set('Authorization', authorization)
       .expect(200);
     expect(historyRes.body.success).toBe(true);
     expect(historyRes.body.data.length).toBeGreaterThanOrEqual(1);
@@ -304,15 +318,18 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
   });
 
   it('Pillar 5 (VNPay Billing & Notifications): verifies HMAC-SHA512 IPN, raw responses (00/02/97), VIP upgrade, and invoice email idempotency', async () => {
-    const regRes = await request(app.getHttpServer())
-      .post('/api/v1/auth/register')
-      .send({
+    const account = {
         email: 'vip.listener@dtu.edu.vn',
         password: 'password123',
         fullName: 'VIP Listener',
-      })
-      .expect(201);
-    const userToken = regRes.body.data.accessToken as string;
+      };
+    await database.createUser({
+      email: account.email, fullName: account.fullName,
+      passwordHash: await passwordService.hash(account.password),
+    });
+    const session = await request(app.getHttpServer()).post('/api/v1/auth/login')
+      .send({ email: account.email, password: account.password }).expect(200);
+    const userToken = session.body.data.accessToken as string;
 
     const createRes = await request(app.getHttpServer())
       .post('/api/v1/payments/vnpay/create-url')
@@ -330,6 +347,8 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
     expect(paymentUrl).toContain(txnRef);
 
     const ipnParams = {
+      vnp_TmnCode: config.vnpayTmnCode,
+      vnp_TransactionStatus: '00',
       vnp_TxnRef: txnRef,
       vnp_Amount: String(amountVnd * 100),
       vnp_ResponseCode: '00',
@@ -436,8 +455,10 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
       totalPages: 3,
     });
 
+    const authorization = await listenerToken();
     const sanitizedPlaylist = await request(app.getHttpServer())
       .post('/api/v1/playlists')
+      .set('Authorization', authorization)
       .set('Content-Type', 'application/json')
       .send('{"title":"Clean\\u0000 Mix","__proto__":{"polluted":true}}')
       .expect(201);

@@ -1,0 +1,9 @@
+# Rà soát bảo mật
+
+- Cấu hình JWT ngoài test yêu cầu giá trị được cấp. Production từ chối giá trị mẫu và yêu cầu tối thiểu 32 ký tự. Giá trị JWT development đang dùng có tiền lệ hardcode trong lịch sử Git ở commit `900e561`. Cần rotate ở mọi môi trường từng dùng giá trị đó. Cấu hình development được bảo toàn trong đợt hợp nhất để tránh thu hồi phiên hiện tại ngoài yêu cầu. Đã rà các đường dẫn file dotenv và một số mẫu API key, private key theo Git history. Đây là kiểm tra có phạm vi, chưa phải chứng nhận toàn bộ lịch sử sạch.
+- Backend kiểm tra origin cho cookie-auth, cookie HttpOnly và phiên theo session version. OTP lưu HMAC digest, có hạn dùng, cooldown, giới hạn thử và trạng thái tiêu thụ. Luồng quên mật khẩu trả cùng hình dạng phản hồi cho email hợp lệ dù có tài khoản hay không. Cần MySQL cô lập để chạy regression ghi dữ liệu và kiểm tra sai khác thời gian. [OWASP Forgot Password Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
+- VNPay production yêu cầu credential rõ ràng và URL HTTPS. Code hiện có xác minh chữ ký, merchant, mã giao dịch, amount, trạng thái và thực hiện xử lý idempotent trong transaction. Unit kiểm tra các mã IPN và hóa đơn. Chưa có callback live.
+- Jam membership/host, playlist ownership/privacy và idempotency của lượt nghe có các lớp kiểm tra trong code và suite MySQL cô lập. E2E production không được chạy bằng database thủ công.
+- Bundle đã build được quét theo các giá trị cấu hình backend hiện có đủ dài. Hai cấu hình public thuộc allowlist Next.js. Các giá trị kiểm tra không được in. Root `.env` và archive cục bộ được Git bỏ qua.
+
+Refresh token theo từng thiết bị, kiểm thử CSRF/XSS đầu cuối, tích hợp Gmail thật và đánh giá tải rate limiter vẫn cần xác minh riêng. Suite hiện tại bảo toàn session version và luồng logout/reset sẵn có.

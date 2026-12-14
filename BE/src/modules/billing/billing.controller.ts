@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Inject, Post, Query, Req } from '@nestjs/common';
 import { ok, type ApiResponse } from '../../common/api-response.js';
 import { CurrentUser, Public } from '../../common/decorators/auth.decorators.js';
-import { DEMO_USER_ID, type AuthenticatedUser } from '../../common/types/domain.types.js';
+import type { AuthenticatedUser } from '../../common/types/domain.types.js';
 import {
   BillingService,
   type CreateVnpayUrlDto,
@@ -14,16 +14,15 @@ import {
 export class BillingController {
   constructor(@Inject(BillingService) private readonly billingService: BillingService) {}
 
-  @Public()
   @Post('create-url')
   async createUrl(
-    @Body() body?: CreateVnpayUrlDto,
-    @CurrentUser() user?: AuthenticatedUser,
+    @Body() body: CreateVnpayUrlDto,
+    @CurrentUser() user: AuthenticatedUser,
     @Req() req?: { ip?: string },
   ): Promise<ApiResponse<CreateVnpayUrlResult>> {
     const result = await this.billingService.createPaymentUrl(
       body,
-      user?.id ?? DEMO_USER_ID,
+      user.id,
       req?.ip || '127.0.0.1',
     );
     return ok(result);

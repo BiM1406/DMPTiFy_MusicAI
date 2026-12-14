@@ -1,0 +1,177 @@
+erDiagram
+  direction LR
+  ai_chat_logs {
+    VARCHAR id PK
+    VARCHAR user_id FK
+    TEXT user_message
+    TEXT ai_reply
+    VARCHAR detected_mood
+    INT target_bpm
+    VARCHAR generated_playlist_id FK
+    DATETIME created_at
+    VARCHAR conversation_id FK
+  }
+  ai_conversations {
+    VARCHAR id PK
+    VARCHAR user_id FK
+    VARCHAR title
+    DATETIME created_at
+    DATETIME updated_at
+  }
+  artists {
+    VARCHAR id PK
+    VARCHAR name
+    VARCHAR slug UK
+  }
+  auth_otp_challenges {
+    VARCHAR id PK
+    VARCHAR email
+    ENUM purpose
+    VARCHAR user_id
+    INT session_version
+    VARCHAR full_name
+    VARCHAR password_hash
+    CHAR digest
+    DATETIME expires_at
+    DATETIME sent_at
+    DATETIME window_start
+    INT sends
+    INT attempts
+    DATETIME consumed_at
+  }
+  jam_room_members {
+    VARCHAR room_id PK, FK
+    VARCHAR user_id PK, FK
+    DATETIME joined_at
+  }
+  jam_rooms {
+    VARCHAR id PK
+    VARCHAR code UK
+    VARCHAR host_id FK
+    DATETIME expires_at
+    DATETIME closed_at
+    JSON snapshot
+    INT revision
+    DATETIME created_at
+  }
+  listening_sessions {
+    VARCHAR id PK
+    VARCHAR request_key
+    VARCHAR actor_key
+    VARCHAR user_id FK
+    VARCHAR song_id FK
+    DATETIME started_at
+    DATETIME qualified_at
+    INT listened_seconds
+  }
+  music_sources {
+    VARCHAR id PK
+    VARCHAR song_id FK
+    VARCHAR provider
+    VARCHAR external_id
+    VARCHAR url
+    VARCHAR lyrics_url
+    VARCHAR attribution
+  }
+  payment_transactions {
+    VARCHAR id PK
+    VARCHAR txn_ref UK
+    VARCHAR user_id FK
+    INT amount_vnd
+    ENUM status
+    VARCHAR vnp_transaction_no
+    JSON raw_ipn_payload
+    DATETIME paid_at
+    DATETIME created_at
+  }
+  playback_preferences {
+    VARCHAR user_id PK, FK
+    DOUBLE volume
+    ENUM mode
+    TINYINT crossfade_enabled
+    INT crossfade_duration
+    VARCHAR last_song_id FK
+    INT resume_position
+    DATETIME updated_at
+  }
+  playlist_songs {
+    VARCHAR playlist_id PK, FK
+    VARCHAR song_id PK, FK
+    INT position
+    DATETIME added_at
+  }
+  playlists {
+    VARCHAR id PK
+    VARCHAR user_id FK
+    VARCHAR title
+    TEXT description
+    VARCHAR cover_url
+    ENUM mood
+    TINYINT is_ai_generated
+    TINYINT is_public
+    DATETIME created_at
+    DATETIME updated_at
+    INT revision
+  }
+  song_artists {
+    VARCHAR song_id PK, FK
+    VARCHAR artist_id PK, FK
+    INT position
+  }
+  songs {
+    VARCHAR id PK
+    VARCHAR title
+    VARCHAR artist
+    VARCHAR album
+    INT duration
+    VARCHAR audio_url
+    VARCHAR cover_url
+    VARCHAR lyrics_url
+    ENUM mood
+    VARCHAR mood_label
+    INT bpm
+    INT play_count
+    TINYINT is_vip_only
+    DATETIME created_at
+  }
+  user_song_likes {
+    VARCHAR user_id PK, FK
+    VARCHAR song_id PK, FK
+    DATETIME created_at
+  }
+  users {
+    VARCHAR id PK
+    VARCHAR email UK
+    VARCHAR password_hash
+    VARCHAR full_name
+    VARCHAR avatar_url
+    VARCHAR google_id UK
+    ENUM role
+    ENUM plan_tier
+    DATETIME vip_expires_at
+    DATETIME created_at
+    DATETIME updated_at
+    DATETIME email_verified_at
+    ENUM status
+    INT session_version
+  }
+  ai_conversations o|--o{ ai_chat_logs : "conversation_id"
+  playlists o|--o{ ai_chat_logs : "generated_playlist_id"
+  users o|--o{ ai_chat_logs : "user_id"
+  users ||--o{ ai_conversations : "user_id"
+  jam_rooms ||--o{ jam_room_members : "room_id"
+  users ||--o{ jam_room_members : "user_id"
+  users ||--o{ jam_rooms : "host_id"
+  songs ||--o{ listening_sessions : "song_id"
+  users o|--o{ listening_sessions : "user_id"
+  songs ||--o{ music_sources : "song_id"
+  users ||--o{ payment_transactions : "user_id"
+  songs o|--o{ playback_preferences : "last_song_id"
+  users ||--o| playback_preferences : "user_id"
+  playlists ||--o{ playlist_songs : "playlist_id"
+  songs ||--o{ playlist_songs : "song_id"
+  users o|--o{ playlists : "user_id"
+  artists ||--o{ song_artists : "artist_id"
+  songs ||--o{ song_artists : "song_id"
+  songs ||--o{ user_song_likes : "song_id"
+  users ||--o{ user_song_likes : "user_id"

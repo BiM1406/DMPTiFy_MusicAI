@@ -60,7 +60,7 @@ export interface SongLyricsResult {
 
 export type ApiMutationResult<T> =
   | { ok: true; data: T }
-  | { ok: false; error: string; statusCode?: number };
+  | { ok: false; error: string; statusCode?: number; code?: string };
 
 export interface AiMoodChatResult {
   replyText: string;
@@ -70,6 +70,7 @@ export interface AiMoodChatResult {
   provider: 'gemini-2.5-flash' | 'fallback-engine';
   recommendedSongs: Song[];
   generatedPlaylist: Playlist | null;
+  conversationId?: string;
 }
 
 const DEFAULT_API_BASE_URL = 'http://localhost:3001/api';
@@ -122,7 +123,8 @@ export function getStoredAccessToken(): string | null {
     return null;
   }
   try {
-    const token = storage.getItem(ACCESS_TOKEN_STORAGE_KEY);
+    const token = (typeof window !== 'undefined' ? window.sessionStorage?.getItem(ACCESS_TOKEN_STORAGE_KEY) : null)
+      ?? storage.getItem(ACCESS_TOKEN_STORAGE_KEY);
     return typeof token === 'string' && token.trim() ? token.trim() : null;
   } catch {
     return null;
@@ -135,10 +137,11 @@ export function setStoredAccessToken(token: string | null): void {
     return;
   }
   try {
+    const session = typeof window !== 'undefined' ? window.sessionStorage : null;
+    session?.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+    storage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
     if (token && token.trim()) {
-      storage.setItem(ACCESS_TOKEN_STORAGE_KEY, token.trim());
-    } else {
-      storage.removeItem(ACCESS_TOKEN_STORAGE_KEY);
+      session?.setItem(ACCESS_TOKEN_STORAGE_KEY, token.trim());
     }
   } catch {
     // Storage access can fail in restricted browser contexts.
@@ -179,10 +182,11 @@ function buildSongsPath(params?: FetchSongsParams): string {
 async function requestApiDetailed<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     timeoutMs?: number;
+    headers?: Record<string, string>;
   } = {},
 ): Promise<ApiMutationResult<T>> {
   if (typeof fetch !== 'function') {
@@ -210,6 +214,7 @@ async function requestApiDetailed<T>(
   try {
     const headers: Record<string, string> = {
       ...getOptionalAuthHeaders(),
+      ...options.headers,
     };
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -218,6 +223,7 @@ async function requestApiDetailed<T>(
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       method: options.method ?? 'GET',
       headers,
+      credentials: 'include',
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       ...(controller ? { signal: controller.signal } : {}),
     });
@@ -233,7 +239,7 @@ async function requestApiDetailed<T>(
         typeof payload?.error?.message === 'string' && payload.error.message.trim()
           ? payload.error.message
           : `Yêu cầu thất bại (HTTP ${response.status})`;
-      return { ok: false, error: errorMsg, statusCode: response.status };
+      return { ok: false, error: errorMsg, statusCode: response.status, code: payload?.error?.code };
     }
 
     if (!payload || payload.success !== true || !('data' in payload)) {
@@ -259,10 +265,11 @@ async function requestApiDetailed<T>(
 async function requestApi<T>(
   path: string,
   options: {
-    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
     body?: unknown;
     signal?: AbortSignal;
     timeoutMs?: number;
+    headers?: Record<string, string>;
   } = {},
 ): Promise<T | null> {
   const result = await requestApiDetailed<T>(path, options);
@@ -278,6 +285,12 @@ export async function fetchSongs(
   });
   return Array.isArray(data) ? data : null;
 }
+
+export const fetchCatalogStatus = (signal?: AbortSignal) =>
+  requestApiDetailed<Song[]>('/v1/songs', { signal });
+
+export const fetchPlaylistStatus = (signal?: AbortSignal) =>
+  requestApiDetailed<Playlist[]>('/v1/playlists', { signal });
 
 export async function fetchCharts(
   signal?: AbortSignal,
@@ -321,24 +334,58 @@ export async function resolveEmbeddableSong(
   );
 }
 
-export async function recordSongPlay(songId: string): Promise<Song | null> {
+export async function recordSongPlay(songId: string, requestKey: string) {
   if (!songId.trim()) {
     return null;
   }
-  return requestApi<Song>(`/v1/songs/${encodeURIComponent(songId)}/play`, {
-    method: 'POST',
+  return requestApi<{ id: string; thresholdSeconds: number; qualified: boolean }>(`/v1/songs/${encodeURIComponent(songId)}/play`, {
+    method: 'POST', body: { requestKey }, headers: guestHeaders(),
   });
 }
 
+let guestId: string | null = null;
+function guestHeaders() {
+  if (typeof window !== 'undefined' && typeof globalThis.crypto?.randomUUID === 'function') {
+    try {
+      guestId ??= window.sessionStorage.getItem('dmptify-listening-guest') || globalThis.crypto.randomUUID();
+      window.sessionStorage.setItem('dmptify-listening-guest', guestId);
+    } catch { guestId ??= globalThis.crypto.randomUUID(); }
+  }
+  return guestId ? { 'X-Guest-Id': guestId } : undefined;
+}
+
+export const completeListening = (id: string, listenedSeconds: number) =>
+  requestApiDetailed<{ qualified: boolean }>(`/v1/listening/${encodeURIComponent(id)}/complete`, {
+    method: 'POST', body: { listenedSeconds }, headers: guestHeaders(),
+  });
+
+export interface PlaybackPreferencesDto {
+  volume: number;
+  mode: 'NORMAL' | 'SHUFFLE' | 'REPEAT_ALL' | 'REPEAT_ONE';
+  crossfadeEnabled: boolean;
+  crossfadeDuration: number;
+}
+
+export const fetchPlaybackPreferences = () => requestApi<PlaybackPreferencesDto>('/v1/users/me/playback-preferences');
+export const savePlaybackPreferences = (body: PlaybackPreferencesDto) =>
+  requestApiDetailed<PlaybackPreferencesDto>('/v1/users/me/playback-preferences', { method: 'PATCH', body });
+export const fetchListeningHistory = (cursor?: string) =>
+  requestApi<{ items: { id: string; songId: string; qualifiedAt: string; song: { title: string; artist: string } }[]; nextCursor: string | null }>(
+    '/v1/listening/history' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+  );
+export const createVipCheckout = () =>
+  requestApiDetailed<{ paymentUrl: string; txnRef: string }>('/v1/payments/vnpay/create-url', { method: 'POST', body: {} });
+
 export async function toggleSongLike(
   songId: string,
+  liked?: boolean,
 ): Promise<ToggleSongLikeResult | null> {
   if (!songId.trim()) {
     return null;
   }
   return requestApi<ToggleSongLikeResult>(
     `/v1/songs/${encodeURIComponent(songId)}/like`,
-    { method: 'POST' },
+    liked === undefined ? { method: 'POST' } : { method: 'PUT', body: { liked } },
   );
 }
 
@@ -361,9 +408,19 @@ export async function createBackendPlaylist(
   });
 }
 
+export const updateBackendPlaylist = (playlist: Playlist, songIds: string[]) =>
+  requestApiDetailed<Playlist>(`/v1/playlists/${encodeURIComponent(playlist.id)}/songs`, {
+    method: 'PATCH', body: { songIds, revision: playlist.revision },
+  });
+
+export const updatePlaylistVisibility = (playlist: Playlist, isPublic: boolean) =>
+  requestApiDetailed<Playlist>(`/v1/playlists/${encodeURIComponent(playlist.id)}/visibility`, {
+    method: 'PATCH', body: { visibility: isPublic ? 'PUBLIC' : 'PRIVATE' },
+  });
+
 export async function sendAiMoodChat(
   message: string,
-  options?: { createPlaylist?: boolean; signal?: AbortSignal },
+  options?: { createPlaylist?: boolean; signal?: AbortSignal; conversationId?: string },
 ): Promise<AiMoodChatResult | null> {
   const trimmed = message.trim();
   if (!trimmed) {
@@ -373,6 +430,7 @@ export async function sendAiMoodChat(
     method: 'POST',
     body: {
       message: trimmed,
+      conversationId: options?.conversationId,
       ...(options?.createPlaylist !== undefined
         ? { createPlaylist: options.createPlaylist }
         : {}),
@@ -382,7 +440,17 @@ export async function sendAiMoodChat(
   });
 }
 
+export interface ConversationDto { id: string; title: string; }
+export const fetchConversations = () => requestApi<ConversationDto[]>('/v1/ai/conversations');
+export const fetchConversation = (id: string) =>
+  requestApi<ConversationDto & { turns: { id: string; userMessage: string; aiReply: string; detectedMood: string; targetBpm: number }[] }>(
+    `/v1/ai/conversations/${encodeURIComponent(id)}`,
+  );
+export const deleteConversation = (id: string) =>
+  requestApiDetailed<{ deleted: boolean }>(`/v1/ai/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
 export async function loginAccount(input: {
+  rememberMe?: boolean;
   email: string;
   password: string;
 }): Promise<ApiMutationResult<AuthSessionResult>> {
@@ -391,9 +459,32 @@ export async function loginAccount(input: {
     body: {
       email: input.email.trim(),
       password: input.password,
+      rememberMe: input.rememberMe,
     },
   });
 }
+
+export interface OtpChallenge {
+  challengeId: string;
+  emailMasked: string;
+  expiresAt: number;
+  resendAt: number;
+  serverTime: number;
+  deliveryFailed: boolean;
+}
+
+export const startRegistration = (body: { fullName: string; email: string; password: string; acceptTerms: boolean }) =>
+  requestApiDetailed<OtpChallenge>('/v1/auth/register', { method: 'POST', body, timeoutMs: 25000 });
+export const startPasswordReset = (email: string) =>
+  requestApiDetailed<OtpChallenge>('/v1/auth/forgot-password', { method: 'POST', body: { email } });
+export const resendAuthOtp = (challengeId: string, reset: boolean) =>
+  requestApiDetailed<OtpChallenge>(reset ? '/v1/auth/resend-reset-otp' : '/v1/auth/resend-otp', {
+    method: 'POST', body: { challengeId }, timeoutMs: 25000,
+  });
+export const submitAuthOtp = (challengeId: string, otp: string, newPassword?: string) =>
+  requestApiDetailed<{ verified: boolean }>(newPassword === undefined ? '/v1/auth/verify-email' : '/v1/auth/reset-password', {
+    method: 'POST', body: { challengeId, otp, newPassword },
+  });
 
 export async function registerAccount(input: {
   fullName: string;
@@ -422,11 +513,10 @@ export async function loginWithGoogleToken(
 export async function fetchCurrentUserDetailed(
   signal?: AbortSignal,
 ): Promise<ApiMutationResult<AuthUser>> {
-  if (!getStoredAccessToken()) {
-    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
-  }
   return requestApiDetailed<AuthUser>('/v1/auth/me', { signal });
 }
+
+export const logoutAccount = () => requestApiDetailed<{ revoked: boolean }>('/v1/auth/logout', { method: 'POST' });
 
 export async function fetchCurrentUser(
   signal?: AbortSignal,
@@ -451,6 +541,7 @@ export interface JamReactionDto {
 }
 
 export interface JamRoomDto {
+  revision?: number;
   id: string;
   code: string;
   hostId: string;
@@ -512,15 +603,17 @@ export async function leaveJamRoomApi(
   );
 }
 
-export async function sendJamActionApi(
-  code: string,
-  action: {
+export interface JamActionPayload {
     type: string;
     time?: number;
     song?: Song;
     emoji?: string;
     senderName?: string;
-  },
+}
+
+export async function sendJamActionApi(
+  code: string,
+  action: JamActionPayload,
   memberId?: string,
 ): Promise<ApiMutationResult<JamRoomDto>> {
   return requestApiDetailed<JamRoomDto>(
@@ -532,193 +625,99 @@ export async function sendJamActionApi(
   );
 }
 
-export interface VnpayPaymentUrlResult {
-  paymentUrl: string;
-  txnRef: string;
-  amountVnd: number;
-  planCode?: string | null;
-  durationDays?: number;
-  provider: 'vnpay' | 'sandbox';
-}
-
-export type ProTransitionStyleApi =
-  | 'cinematic-dissolve'
-  | 'cover-flow-3d'
-  | 'soft-fade';
-
-export interface ProSubscriptionPlanDto {
-  code: string;
-  name: string;
-  description: string;
-  priceVnd: number;
-  durationDays: number;
-  savingsPercent: number;
-  badgeText: string | null;
-  features: string[];
-  isRecommended: boolean;
-  isActive: boolean;
-  sortOrder: number;
-}
-
-export interface ProPreferencesDto {
-  transitionStyle: ProTransitionStyleApi;
-  showMvBackground: boolean;
-  showEdgeLight: boolean;
-  showLyrics: boolean;
-  showClock: boolean;
-  showContinueRail: boolean;
-  showCoverCard: boolean;
-  lowPowerMode: boolean;
-  mvBlur: number;
-  mvDim: number;
-  edgeIntensity: number;
-  updatedAt?: string;
-}
-
-export interface ProSubscriptionRecordDto {
+export interface YouTubeTrackDto {
   id: string;
-  userId: string;
-  planCode: string;
-  paymentTxnId: string | null;
-  status: 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
-  startsAt: string;
-  expiresAt: string;
-  autoRenew: boolean;
-  cancelledAt: string | null;
+  videoId: string;
+  title: string;
+  channelTitle: string;
+  thumbnailUrl: string;
+  durationSeconds: number;
+  embeddable: boolean;
+  available: boolean;
+  publishedAt: string;
+  sourceType: 'native-audio' | 'licensed-audio' | 'youtube-video' | 'metadata-only' | 'unavailable';
+  playableDirect: boolean;
+  youtubeUrl: string;
 }
 
-export interface ProStatusDto {
-  authenticated: boolean;
-  planTier: 'FREE' | 'VIP';
-  isVip: boolean;
-  isExpired: boolean;
-  vipExpiresAt: string | null;
-  daysRemaining: number;
-  activeSubscription: ProSubscriptionRecordDto | null;
-  entitlements: {
-    proStage: boolean;
-    liveMvBackground: boolean;
-    edgeLighting: boolean;
-    risingLyrics: boolean;
-    customTransitions: boolean;
-    unlimitedPlaylists: boolean;
-    aiUnlimited: boolean;
+export type YouTubeSearchResult =
+  | {
+      ok: true;
+      items: Song[];
+      nextPageToken: string | null;
+      totalResults: number;
+    }
+  | {
+      ok: false;
+      error: string;
+      code?: string;
+    };
+
+export function mapYouTubeTrackToSong(track: YouTubeTrackDto): Song {
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.channelTitle,
+    album: '',
+    duration: track.durationSeconds,
+    audioUrl: track.youtubeUrl,
+    youtubeVideoId: track.videoId,
+    coverUrl: track.thumbnailUrl,
+    mood: 'chill',
+    moodLabel: 'YouTube',
+    bpm: 0,
   };
-  preferences: ProPreferencesDto;
 }
 
-export interface ProCheckoutResult extends VnpayPaymentUrlResult {
-  plan: ProSubscriptionPlanDto;
-}
-
-export interface ProSandboxActivateResult {
-  user: AuthUser;
-  subscription: ProSubscriptionRecordDto | null;
-  transaction: {
-    id: string;
-    txnRef: string;
-    amountVnd: number;
-    status: 'PENDING' | 'PAID' | 'FAILED';
-  };
-  status: ProStatusDto;
-}
-
-export interface ProBillingHistoryDto {
-  subscriptions: ProSubscriptionRecordDto[];
-  transactions: Array<{
-    id: string;
-    txnRef: string;
-    planCode?: string | null;
-    durationDays?: number;
-    amountVnd: number;
-    status: 'PENDING' | 'PAID' | 'FAILED';
-    paidAt: string | null;
-    createdAt: string;
-  }>;
-}
-
-export async function createVnpayPaymentUrl(
-  amountVnd?: number,
-): Promise<ApiMutationResult<VnpayPaymentUrlResult>> {
-  return requestApiDetailed<VnpayPaymentUrlResult>(
-    '/v1/payments/vnpay/create-url',
-    {
-      method: 'POST',
-      body: amountVnd !== undefined ? { amountVnd } : {},
-      timeoutMs: 10000,
-    },
-  );
-}
-
-export async function fetchProPlans(
-  signal?: AbortSignal,
-): Promise<ProSubscriptionPlanDto[] | null> {
-  return requestApi<ProSubscriptionPlanDto[]>('/v1/pro/plans', { signal });
-}
-
-export async function fetchProStatus(
-  signal?: AbortSignal,
-): Promise<ProStatusDto | null> {
-  return requestApi<ProStatusDto>('/v1/pro/status', { signal });
-}
-
-export async function fetchProPreferences(
-  signal?: AbortSignal,
-): Promise<ApiMutationResult<ProPreferencesDto>> {
-  if (!getStoredAccessToken()) {
-    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
+export async function searchYouTubeMusic(params: {
+  q: string;
+  pageToken?: string;
+  maxResults?: number;
+  signal?: AbortSignal;
+}): Promise<YouTubeSearchResult> {
+  if (typeof fetch !== 'function') {
+    return { ok: false, error: 'Trình duyệt không hỗ trợ tìm kiếm trực tuyến.' };
   }
-  return requestApiDetailed<ProPreferencesDto>('/v1/pro/preferences', {
-    signal,
-  });
-}
+  const search = new URLSearchParams();
+  search.set('q', params.q);
+  if (params.pageToken) search.set('pageToken', params.pageToken);
+  if (params.maxResults) search.set('maxResults', String(params.maxResults));
 
-export async function saveProPreferences(
-  patch: Partial<Omit<ProPreferencesDto, 'updatedAt'>>,
-): Promise<ApiMutationResult<ProPreferencesDto>> {
-  if (!getStoredAccessToken()) {
-    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
+  try {
+    const response = await fetch(`${getApiBaseUrl()}/v1/music/search?${search.toString()}`, {
+      method: 'GET',
+      credentials: 'omit',
+      headers: { Accept: 'application/json' },
+      signal: params.signal,
+    });
+    const payload = (await response.json().catch(() => null)) as {
+      success?: boolean;
+      data?: YouTubeTrackDto[];
+      meta?: { nextPageToken?: string | null; totalResults?: number };
+      error?: { message?: string; code?: string };
+    } | null;
+
+    if (!response.ok || !payload?.success || !Array.isArray(payload.data)) {
+      return {
+        ok: false,
+        error: payload?.error?.message ?? 'Không thể tìm kiếm bài hát trên YouTube.',
+        code: payload?.error?.code,
+      };
+    }
+
+    return {
+      ok: true,
+      items: payload.data.map(mapYouTubeTrackToSong),
+      nextPageToken: payload.meta?.nextPageToken ?? null,
+      totalResults: payload.meta?.totalResults ?? payload.data.length,
+    };
+  } catch (error) {
+    if (params.signal?.aborted) {
+      throw error;
+    }
+    return {
+      ok: false,
+      error: 'Không thể kết nối máy chủ để tìm kiếm trên YouTube.',
+    };
   }
-  return requestApiDetailed<ProPreferencesDto>('/v1/pro/preferences', {
-    method: 'PUT',
-    body: patch,
-    timeoutMs: 8000,
-  });
-}
-
-export async function checkoutProPlan(input: {
-  planCode?: string;
-  bankCode?: string;
-  locale?: 'vn' | 'en';
-}): Promise<ApiMutationResult<ProCheckoutResult>> {
-  return requestApiDetailed<ProCheckoutResult>('/v1/pro/checkout', {
-    method: 'POST',
-    body: input,
-    timeoutMs: 10000,
-  });
-}
-
-export async function activateSandboxPro(input?: {
-  txnRef?: string;
-  planCode?: string;
-}): Promise<ApiMutationResult<ProSandboxActivateResult>> {
-  return requestApiDetailed<ProSandboxActivateResult>(
-    '/v1/pro/sandbox/activate',
-    {
-      method: 'POST',
-      body: input ?? {},
-      timeoutMs: 10000,
-    },
-  );
-}
-
-export async function fetchProHistory(
-  signal?: AbortSignal,
-): Promise<ApiMutationResult<ProBillingHistoryDto>> {
-  if (!getStoredAccessToken()) {
-    return { ok: false, error: 'Chưa có phiên đăng nhập.', statusCode: 401 };
-  }
-  return requestApiDetailed<ProBillingHistoryDto>('/v1/pro/history', {
-    signal,
-  });
 }

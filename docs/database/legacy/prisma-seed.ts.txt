@@ -1,0 +1,63 @@
+import { createHash } from 'node:crypto';
+import { PrismaClient } from '@prisma/client';
+import { fixtureSongWhere, originalCatalogAttribution } from '../src/database/catalog-visibility.js';
+import { VPOP_SHOWCASE_SONGS } from '../src/database/seed-data.js';
+
+const url = process.env.DATABASE_URL;
+if (process.env.NODE_ENV === 'production' || !url || !['127.0.0.1', 'localhost'].includes(new URL(url).hostname)) {
+  throw new Error('Catalog import requires an explicitly configured local database');
+}
+const prisma = new PrismaClient({ datasourceUrl: url });
+
+// The original provider links are retained as provenance. These six links are
+// unavailable or could not be verified as an artist/label-authorized upload.
+const blockedAudioIds = new Set(['vpop-1', 'vpop-2', 'vpop-4', 'vpop-8', 'vpop-10', 'vpop-15']);
+
+async function main(): Promise<void> {
+  const imported = await prisma.$transaction(async tx => {
+    const ids: string[] = [];
+    for (const track of VPOP_SHOWCASE_SONGS) {
+      const externalId = new URL(track.audioUrl).searchParams.get('v');
+      if (!externalId || !/^[\w-]{11}$/.test(externalId)) throw new Error(`Invalid source for ${track.id}`);
+      const sourceKey = { provider: 'youtube', externalId };
+      const source = await tx.musicSource.findUnique({ where: { provider_externalId: sourceKey } });
+      const candidates = await tx.song.findMany({
+        where: { OR: [{ id: track.id }, { audioUrl: track.audioUrl }, ...(source ? [{ id: source.songId }] : [])] },
+        select: { id: true, audioUrl: true },
+      });
+      const existing = candidates[0];
+      if (candidates.length > 1 || (existing && existing.id !== source?.songId &&
+          new URL(existing.audioUrl, 'http://localhost').searchParams.get('v') !== externalId)) {
+        throw new Error(`Catalog identity conflict for ${track.id}`);
+      }
+      const id = existing?.id ?? track.id;
+      const { title, artist, album, duration, mood, moodLabel, bpm, createdAt } = track;
+      const metadata = {
+        title, artist, album, duration, mood, moodLabel, bpm,
+        audioUrl: blockedAudioIds.has(track.id) ? '' : track.audioUrl,
+        coverUrl: track.id === 'vpop-15' ? '' : track.coverUrl,
+      };
+      await tx.song.upsert({ where: { id }, update: metadata, create: { id, ...metadata, createdAt } });
+      const slug = 'catalog-' + createHash('sha256').update(artist).digest('hex');
+      const credit = await tx.artist.upsert({ where: { slug }, update: {}, create: { slug, name: artist } });
+      await tx.songArtist.createMany({ data: { songId: id, artistId: credit.id }, skipDuplicates: true });
+      await tx.musicSource.upsert({
+        where: { provider_externalId: sourceKey }, update: { attribution: originalCatalogAttribution },
+        create: { ...sourceKey, songId: id, url: track.audioUrl, attribution: originalCatalogAttribution },
+      });
+      ids.push(id);
+    }
+    return ids;
+  }, { isolationLevel: 'Serializable', timeout: 30_000 });
+  console.log(`Processed ${imported.length} catalog tracks. ${await prisma.song.count({ where: fixtureSongWhere })} fixture tracks isolated.`);
+}
+
+main()
+  .catch((error: unknown) => {
+    console.error('Catalog import failed:', error instanceof Error && error.message.startsWith('Catalog identity conflict')
+      ? error.message : error instanceof Error ? error.name : 'unknown error');
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });

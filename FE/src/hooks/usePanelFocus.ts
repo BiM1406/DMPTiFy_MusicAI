@@ -1,38 +1,76 @@
 'use client';
 
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useEffectEvent, type RefObject } from 'react';
 
 const focusable = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href], [tabindex]:not([tabindex="-1"])';
+interface FocusScope { panel: HTMLElement; roots: HTMLElement[] }
+const scopes: FocusScope[] = [];
+const obscured = new Map<HTMLElement, boolean>();
 
-/** Keep obscured content inert; music controls remain accessible for listening panels. */
-export function usePanelFocus(ref: RefObject<HTMLElement | null>, open: boolean, allowPlayer = false) {
+function updateInertRegions() {
+  for (const [element, previous] of obscured) element.inert = previous;
+  obscured.clear();
+  const scope = scopes.at(-1);
+  const shell = scope?.panel.closest('#music-app');
+  if (!scope || !shell) return;
+
+  function visit(container: Element) {
+    for (const child of container.children) {
+      if (!(child instanceof HTMLElement) || scope!.roots.includes(child) ||
+          child.matches('[data-panel-backdrop], .overlay-root, dialog')) continue;
+      if (scope!.roots.some(region => child.contains(region))) visit(child);
+      else {
+        obscured.set(child, child.inert);
+        child.inert = true;
+      }
+    }
+  }
+  visit(shell);
+}
+
+/** Confine a listening drawer while keeping its playback controls reachable. */
+export function usePanelFocus(
+  ref: RefObject<HTMLElement | null>,
+  open: boolean,
+  allowPlayer = false,
+  onEscape?: () => void,
+) {
+  const dismiss = useEffectEvent(() => onEscape?.());
   useEffect(() => {
     const panel = ref.current;
     if (!open || !panel) return;
-    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const root = document.getElementById('music-app');
-    const siblings = Array.from(root?.children ?? []).filter((el): el is HTMLElement => el instanceof HTMLElement && el !== panel && !el.contains(panel) && !el.hasAttribute('data-panel-backdrop') && !(allowPlayer && el.hasAttribute('data-player')));
-    const previous = siblings.map(el => ({ el, inert: el.inert }));
-    siblings.forEach(el => { el.inert = true; });
-    const visibleControls = () => {
-      const roots = [panel, ...(allowPlayer ? Array.from(document.querySelectorAll<HTMLElement>('[data-player]')) : [])];
-      return roots.flatMap(el => Array.from(el.querySelectorAll<HTMLElement>(focusable))).filter(el => !el.closest('[inert]') && el.getClientRects().length > 0);
-    };
-    const first = panel.querySelector<HTMLElement>('[data-panel-initial-focus]') ?? visibleControls()[0] ?? panel;
+    const doc = panel.ownerDocument;
+    const trigger = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+    const player = allowPlayer && doc.querySelector<HTMLElement>('[data-player]');
+    const scope = { panel, roots: player ? [panel, player] : [panel] };
+    scopes.push(scope);
+    updateInertRegions();
+
+    const controls = () => scope.roots.flatMap(root => Array.from(root.querySelectorAll<HTMLElement>(focusable)))
+      .filter(element => !element.closest('[inert]') && element.getClientRects().length > 0);
+    const first = panel.querySelector<HTMLElement>('[data-panel-initial-focus]') ?? controls()[0] ?? panel;
     first.focus({ preventScroll: true });
-    const trap = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab') return;
-      const controls = visibleControls();
-      if (!controls.length) { e.preventDefault(); panel.focus(); return; }
-      const index = controls.indexOf(document.activeElement as HTMLElement);
-      if (e.shiftKey && index <= 0) { e.preventDefault(); controls.at(-1)?.focus(); }
-      else if (!e.shiftKey && (index === -1 || index === controls.length - 1)) { e.preventDefault(); controls[0].focus(); }
+
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || scopes.at(-1) !== scope || doc.querySelector('dialog:modal, :popover-open')) return;
+      if (event.key === 'Escape') { dismiss(); return; }
+      if (event.key !== 'Tab') return;
+      const items = controls();
+      const index = items.indexOf(doc.activeElement as HTMLElement);
+      if (!items.length || (event.shiftKey ? index <= 0 : index === -1 || index === items.length - 1)) {
+        event.preventDefault();
+        (event.shiftKey ? items.at(-1) ?? panel : items[0] ?? panel).focus();
+      }
     };
-    document.addEventListener('keydown', trap);
+    doc.addEventListener('keydown', handleKey);
     return () => {
-      document.removeEventListener('keydown', trap);
-      previous.forEach(({el, inert}) => { el.inert = inert; });
-      if (trigger?.isConnected && !trigger.closest('[inert]') && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
+      doc.removeEventListener('keydown', handleKey);
+      const wasTop = scopes.at(-1) === scope;
+      scopes.splice(scopes.indexOf(scope), 1);
+      updateInertRegions();
+      if (wasTop && trigger?.isConnected && !trigger.closest('[inert]') && trigger.getClientRects().length) {
+        trigger.focus({ preventScroll: true });
+      }
     };
   }, [ref, open, allowPlayer]);
 }

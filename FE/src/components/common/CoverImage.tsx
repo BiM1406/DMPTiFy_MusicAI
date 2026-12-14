@@ -26,7 +26,7 @@ export const CoverImage: React.FC<CoverImageProps> = ({
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const trimmed = src?.trim() ?? '';
   const isInvalidOrBroken =
-    !trimmed || trimmed.startsWith('/covers/') || failedSrc === trimmed;
+    !trimmed || failedSrc === trimmed;
 
   if (isInvalidOrBroken) {
     return (

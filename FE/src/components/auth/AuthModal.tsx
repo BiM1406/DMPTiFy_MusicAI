@@ -1,9 +1,18 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { X, LoaderCircle, LogIn } from 'lucide-react';
+import Script from 'next/script';
+import React, { useRef, useState } from 'react';
+import { X, LoaderCircle, LogIn, Eye, EyeOff } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
-import { usePanelFocus } from '../../hooks/usePanelFocus';
+import { PanelDialog } from '../common/PanelDialog';
+
+const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
+type GoogleWindow = Window & {
+  google?: { accounts: { id: {
+    initialize(options: { client_id: string; callback: (result: { credential: string }) => void }): void;
+    renderButton(element: HTMLElement, options: { theme: string; size: string }): void;
+  } } };
+};
 
 export const AuthModal: React.FC = () => {
   const isAuthModalOpen = useAuthStore((s) => s.isAuthModalOpen);
@@ -19,21 +28,10 @@ export const AuthModal: React.FC = () => {
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [password, setPassword] = useState('');
 
-  const panelRef = useRef<HTMLDivElement>(null);
-  usePanelFocus(panelRef, isAuthModalOpen, false);
-
-  useEffect(() => {
-    if (!isAuthModalOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeAuthModal();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isAuthModalOpen, closeAuthModal]);
+  const googleButton = useRef<HTMLDivElement>(null);
 
   if (!isAuthModalOpen) {
     return null;
@@ -50,24 +48,8 @@ export const AuthModal: React.FC = () => {
   };
 
   return (
-    <>
-      <button
-        data-panel-backdrop
-        type="button"
-        aria-label="Đóng hộp thoại đăng nhập"
-        onClick={closeAuthModal}
-        className="fixed inset-0 z-[65] bg-black/45"
-      />
-      <div
-        data-overlay-panel
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="auth-modal-title"
-        tabIndex={-1}
-        className="fixed left-1/2 top-1/2 z-[70] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border-hairline bg-surface-chrome p-6 transition-colors"
-      >
-        <div className="flex items-start justify-between gap-4 pb-4 border-b border-border-hairline">
+    <PanelDialog material="auth" labelledBy="auth-modal-title" onDismiss={closeAuthModal}>
+        <header>
           <div>
             <h2
               id="auth-modal-title"
@@ -87,12 +69,12 @@ export const AuthModal: React.FC = () => {
           >
             <X className="h-5 w-5" />
           </button>
-        </div>
-
+        </header>
+        <div className="panel-dialog-body">
         <div
           role="group"
           aria-label="Chọn chế độ tài khoản"
-          className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-surface-raised p-1 border border-border-hairline"
+          className="grid grid-cols-2 gap-2 rounded-xl bg-surface-raised p-1 border border-border-hairline"
         >
           <button
             type="button"
@@ -129,7 +111,7 @@ export const AuthModal: React.FC = () => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-3.5">
+        <form onSubmit={handleSubmit} aria-busy={isSubmitting} className="mt-4 flex flex-col gap-3.5">
           {authMode === 'register' && (
             <div className="flex flex-col gap-1.5">
               <label
@@ -151,7 +133,7 @@ export const AuthModal: React.FC = () => {
                   setFullName(e.target.value);
                 }}
                 placeholder="Nguyễn Tuấn Đạt"
-                className="min-h-11 w-full rounded-lg border border-border-hairline bg-surface-raised px-3 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
+                className="panel-input min-h-11 w-full px-3 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
               />
             </div>
           )}
@@ -176,7 +158,7 @@ export const AuthModal: React.FC = () => {
                 setEmail(e.target.value);
               }}
               placeholder="ban@dtu.edu.vn"
-              className="min-h-11 w-full rounded-lg border border-border-hairline bg-surface-raised px-3 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
+              className="panel-input min-h-11 w-full px-3 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
             />
           </div>
 
@@ -187,10 +169,11 @@ export const AuthModal: React.FC = () => {
             >
               Mật khẩu
             </label>
+            <div className="relative">
             <input
               id="auth-password"
               name="password"
-              type="password"
+              type={showPassword ? 'text' : 'password'}
               autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
               required
               minLength={6}
@@ -201,14 +184,25 @@ export const AuthModal: React.FC = () => {
                 setPassword(e.target.value);
               }}
               placeholder="Tối thiểu 6 ký tự"
-              className="min-h-11 w-full rounded-lg border border-border-hairline bg-surface-raised px-3 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
+              className="panel-input min-h-11 w-full pl-3 pr-12 text-base text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:border-emerald-600 dark:focus:border-emerald-400 transition-colors"
             />
+            <button
+              type="button"
+              className="absolute inset-y-0 right-0 grid w-11 place-items-center"
+              aria-label="Hiện mật khẩu"
+              aria-pressed={showPassword}
+              title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+              onClick={() => setShowPassword(!showPassword)}
+            >
+              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+            </button>
+            </div>
           </div>
 
           <button
             type="submit"
             disabled={isSubmitting}
-            className="mt-1 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-emerald-800 active:scale-[0.98] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            className="panel-primary mt-1 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium active:scale-[0.98] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {isSubmitting ? (
               <>
@@ -224,6 +218,16 @@ export const AuthModal: React.FC = () => {
           </button>
         </form>
 
+        {googleClientId ? (
+          <div className="mt-4" ref={googleButton}>
+            <Script src="https://accounts.google.com/gsi/client" onReady={() => {
+              const id = (window as GoogleWindow).google?.accounts.id;
+              if (!id || !googleButton.current) return;
+              id.initialize({ client_id: googleClientId, callback: ({ credential }) => void loginWithGoogle(credential) });
+              id.renderButton(googleButton.current, { theme: 'outline', size: 'large' });
+            }} />
+          </div>
+        ) : process.env.NODE_ENV !== 'production' && (
         <div className="mt-4 pt-4 border-t border-border-hairline flex flex-col gap-2">
           <button
             type="button"
@@ -231,13 +235,14 @@ export const AuthModal: React.FC = () => {
             onClick={() => void loginWithGoogle()}
             className="flex min-h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border-hairline bg-surface-raised px-4 py-2.5 text-sm font-medium text-slate-900 hover:bg-surface-card-hover dark:text-white active:scale-[0.98] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            <span>Tiếp tục với Google</span>
+            <span>Đăng nhập Google thử nghiệm</span>
           </button>
           <p className="text-center text-xs text-slate-600 dark:text-slate-400">
-            Đăng nhập nhanh với hồ sơ Google của Nguyễn Tuấn Đạt
+            Dùng tài khoản mẫu trong môi trường phát triển.
           </p>
         </div>
-      </div>
-    </>
+        )}
+        </div>
+    </PanelDialog>
   );
 };
