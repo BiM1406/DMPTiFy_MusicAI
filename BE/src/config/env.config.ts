@@ -32,6 +32,7 @@ export interface ValidatedEnv {
   frontendUrl: string;
   databaseUrl: string;
   dbMode: DbMode;
+  devFallbackMemory: boolean;
   jwtSecret: string;
   jwtExpiresInSeconds: number;
   googleClientId: string;
@@ -242,6 +243,7 @@ function validateEnv(env: NodeJS.ProcessEnv, isolatedFixture = false): Validated
     frontendUrl,
     databaseUrl,
     dbMode,
+    devFallbackMemory: nodeEnv === 'development' && env.DEV_FALLBACK_MEMORY?.trim() === 'true',
     jwtSecret,
     jwtExpiresInSeconds,
     googleClientId: (env.GOOGLE_CLIENT_ID ?? '').trim(),
@@ -314,6 +316,10 @@ export class AppConfigService {
 
   get dbMode(): DbMode {
     return this.env.dbMode;
+  }
+
+  get devFallbackMemory(): boolean {
+    return this.env.devFallbackMemory;
   }
 
   get jwtSecret(): string {

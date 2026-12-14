@@ -363,6 +363,15 @@ export class YouTubePlaybackAdapter {
     this.applyVolumeState();
   }
 
+  setPlaybackRate(rate: number): void {
+    if (!this.ready || !this.player || typeof this.player.setPlaybackRate !== 'function') return;
+    try {
+      this.player.setPlaybackRate(rate);
+    } catch {
+      // Ignore rate adjustments unsupported by player instance
+    }
+  }
+
   getCurrentTime(): number {
     if (!this.ready || !this.player) return 0;
     try {

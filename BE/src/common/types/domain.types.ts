@@ -4,6 +4,8 @@ export type PlanTier = 'FREE' | 'VIP';
 export type PaymentStatus = 'PENDING' | 'PAID' | 'FAILED';
 
 export const DEMO_USER_ID = 'user-dat-01';
+export const DEMO_VIP_USER_ID = 'user-vip-01';
+export const DEMO_ADMIN_USER_ID = 'user-admin-01';
 
 export interface LyricLineDto {
   time: number;

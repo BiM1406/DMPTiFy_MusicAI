@@ -461,3 +461,22 @@ test('useAudioStore manages Spotify-grade crossfade duration (0-12s) and dual-de
   assert.ok(bottomPlayerSrc.includes('dmptify-yt-player-a'), 'Missing deck A container');
   assert.ok(bottomPlayerSrc.includes('dmptify-yt-player-b'), 'Missing deck B container');
 });
+
+test('useAudioStore manages playbackRate, 3-band EQ presets/gains, and charts filters', () => {
+  const s = loadStore();
+
+  assert.equal(s.getState().playbackRate, 1);
+  s.getState().setPlaybackRate(1.5);
+  assert.equal(s.getState().playbackRate, 1.5);
+
+  s.getState().setEqPreset('bass');
+  assert.equal(s.getState().eqPreset, 'bass');
+  assert.ok(s.getState().eqGains[0] > 0);
+
+  s.getState().setEqGains([4, -1, 3]);
+  assert.deepEqual(s.getState().eqGains, [4, -1, 3]);
+
+  s.getState().setChartsFilters('week', 'chill');
+  assert.equal(s.getState().chartsPeriod, 'week');
+  assert.equal(s.getState().chartsMood, 'chill');
+});

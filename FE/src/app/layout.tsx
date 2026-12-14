@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import "./globals.css";
 import "./shell.css";
 import { MusicWorkspace } from "./MusicWorkspace";
@@ -43,8 +44,10 @@ export default function RootLayout({
       </head>
       <body className="h-full bg-surface-canvas text-slate-900 dark:text-white antialiased transition-colors duration-300" suppressHydrationWarning>
         <ThemeLifecycle />
-        <MusicWorkspace />
-        {children}
+        <Suspense fallback={null}>
+          <MusicWorkspace />
+        </Suspense>
+        <Suspense fallback={null}>{children}</Suspense>
       </body>
     </html>
   );

@@ -44,8 +44,12 @@ export class SongsController {
 
   @Public()
   @Get('charts')
-  async getCharts(@CurrentUser() user?: AuthenticatedUser) {
-    const songs = await this.catalogService.getCharts(user?.id);
+  async getCharts(
+    @CurrentUser() user?: AuthenticatedUser,
+    @Query('period') period?: string,
+    @Query('mood') mood?: string,
+  ) {
+    const songs = await this.catalogService.getCharts(user?.id, { period, mood });
     return ok(songs);
   }
 

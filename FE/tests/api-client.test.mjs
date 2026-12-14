@@ -534,3 +534,109 @@ test('jam api methods handle create, get, join, and action', async () => {
   assert.equal(actionRes.ok, true);
   assert.equal(actionRes.data.isPlaying, true);
 });
+
+test('api-client retries once after 401 by calling /v1/auth/refresh', async () => {
+  const calls = [];
+  let profileAttempts = 0;
+  const api = loadTsModule('src/lib/api-client.ts', {
+    fetch: async (url, init = {}) => {
+      calls.push({ url, method: init.method ?? 'GET', credentials: init.credentials });
+      if (url.includes('/v1/auth/refresh')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { refreshed: true } }),
+        };
+      }
+      if (url.includes('/v1/users/profile')) {
+        profileAttempts += 1;
+        if (profileAttempts === 1) {
+          return {
+            ok: false,
+            status: 401,
+            json: async () => ({ success: false, message: 'Token expired' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { id: 'u1', email: 'dat@dtu.edu.vn', fullName: 'Nguyễn Tuấn Đạt', role: 'USER', planTier: 'VIP' },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ success: false }) };
+    },
+  });
+
+  const res = await api.updateUserProfileApi({ fullName: 'Nguyễn Tuấn Đạt' });
+  assert.equal(res.ok, true);
+  assert.equal(res.data.fullName, 'Nguyễn Tuấn Đạt');
+  assert.equal(calls.filter((c) => c.url.includes('/v1/auth/refresh')).length, 1);
+  assert.equal(calls.filter((c) => c.url.includes('/v1/users/profile')).length, 2);
+});
+
+test('api-client covers charts filters, playlist detail, profile, and admin endpoints', async () => {
+  const requests = [];
+  const api = loadTsModule('src/lib/api-client.ts', {
+    fetch: async (url, init = {}) => {
+      requests.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null });
+      if (url.includes('/v1/songs/charts')) {
+        return { ok: true, json: async () => ({ success: true, data: [SAMPLE_SONGS[0]] }) };
+      }
+      if (url.includes('/v1/playlists/pl-1')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: { ...SAMPLE_PLAYLISTS[0], id: 'pl-1', songs: SAMPLE_SONGS },
+          }),
+        };
+      }
+      if (url.includes('/v1/users/change-password')) {
+        return { ok: true, json: async () => ({ success: true, data: { updated: true } }) };
+      }
+      if (url.includes('/v1/admin/overview')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: { stats: { totalUsers: 5, vipUsers: 2, totalSongs: 15, totalRevenueVnd: 99000 }, topSongs: [], moodDistribution: [], recentPayments: [] },
+          }),
+        };
+      }
+      if (url.includes('/v1/admin/songs')) {
+        return { ok: true, json: async () => ({ success: true, data: { ...SAMPLE_SONGS[0], id: 'song-new' } }) };
+      }
+      return { ok: true, json: async () => ({ success: true, data: {} }) };
+    },
+  });
+
+  const charts = await api.fetchCharts(undefined, { period: 'week', mood: 'chill' });
+  assert.equal(charts.length, 1);
+  assert.ok(requests[0].url.includes('/v1/songs/charts'));
+  assert.ok(requests[0].url.includes('period=week'));
+  assert.ok(requests[0].url.includes('mood=chill'));
+
+  const detail = await api.fetchPlaylistDetail('pl-1');
+  assert.equal(detail.ok, true);
+  assert.equal(detail.data.id, 'pl-1');
+  assert.equal(detail.data.songs.length, 2);
+
+  const pwRes = await api.changePasswordApi({ currentPassword: 'old', newPassword: 'newpassword123' });
+  assert.equal(pwRes.ok, true);
+
+  const overview = await api.fetchAdminOverviewApi();
+  assert.equal(overview.ok, true);
+  assert.equal(overview.data.stats.totalUsers, 5);
+
+  const createdSong = await api.createAdminSongApi({
+    title: 'Bài mới',
+    artist: 'Ca sĩ',
+    audioUrl: 'https://example.com/song.mp3',
+    isVipOnly: true,
+  });
+  assert.equal(createdSong.ok, true);
+  assert.equal(createdSong.data.id, 'song-new');
+});

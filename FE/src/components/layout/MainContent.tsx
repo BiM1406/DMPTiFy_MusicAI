@@ -1,11 +1,13 @@
 ﻿'use client';
 
 import React from 'react';
-import { Play, Pause, MessageCircle, Music2, SearchX, RotateCcw, LoaderCircle, CircleAlert } from 'lucide-react';
+import Link from 'next/link';
+import { Play, Pause, MessageCircle, Music2, SearchX, RotateCcw, LoaderCircle, CircleAlert, Sparkles, ExternalLink } from 'lucide-react';
 import type { CatalogStatus } from '../../hooks/useBackendSync';
-import { useAudioStore } from '../../store/useAudioStore';
+import { useAudioStore, type ChartsPeriod } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { loadMoreYouTubeSearch } from '../../hooks/useLiveSongSearch';
+import { fetchCharts } from '../../lib/api-client';
 import { canPlaySong, canPlayYouTubeVideo } from '../../lib/playback-source';
 import { getYouTubePlaybackAdapter } from '../../lib/youtube-playback-adapter';
 import { Song } from '../../types/music';
@@ -17,6 +19,20 @@ const moodChoices = [
   ['all', 'Tất cả'], ['chill', 'Thư giãn & Chill'], ['sad', 'U buồn & Hoài niệm'],
   ['acoustic', 'Mộc mạc & Thư thái'], ['energetic', 'Năng động & Vui vẻ'], ['focus', 'Tập trung cao độ'],
 ] as const;
+
+const moodHubCards = [
+  { id: 'chill', title: 'Thư giãn & Chill', desc: 'Nhịp 75–90 BPM thả lỏng cuối ngày', tone: 'linear-gradient(135deg, rgba(16,185,129,0.22), rgba(6,78,59,0.28))' },
+  { id: 'sad', title: 'U buồn & Hoài niệm', desc: 'Ballad & Indie lắng đọng cảm xúc', tone: 'linear-gradient(135deg, rgba(59,130,246,0.22), rgba(30,58,138,0.28))' },
+  { id: 'acoustic', title: 'Mộc mạc & Thư thái', desc: 'Guitar & Piano nhẹ nhàng, tinh khôi', tone: 'linear-gradient(135deg, rgba(245,158,11,0.22), rgba(120,53,15,0.28))' },
+  { id: 'energetic', title: 'Năng động & Vui vẻ', desc: 'Bùng nổ nhịp điệu >105 BPM', tone: 'linear-gradient(135deg, rgba(236,72,153,0.22), rgba(131,24,67,0.28))' },
+  { id: 'focus', title: 'Tập trung cao độ', desc: 'Lofi & Nhạc không lời giúp sâu tư duy', tone: 'linear-gradient(135deg, rgba(139,92,246,0.22), rgba(76,29,149,0.28))' },
+] as const;
+
+const chartPeriods: Array<{ id: ChartsPeriod; label: string }> = [
+  { id: 'all', label: 'Mọi thời đại' },
+  { id: 'week', label: 'Tuần này' },
+  { id: 'day', label: 'Hôm nay' },
+];
 
 function normalizeViSearch(value: string): string {
   return value
@@ -37,6 +53,18 @@ interface MainContentProps {
 export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retry, actionError }) => {
   const listener = useAuthStore(state => state.user?.fullName);
   const trends = useAudioStore(state => state.chartsCatalog);
+  const chartsPeriod = useAudioStore(state => state.chartsPeriod);
+  const chartsMood = useAudioStore(state => state.chartsMood);
+  const setChartsFilters = useAudioStore(state => state.setChartsFilters);
+  const setChartsCatalog = useAudioStore(state => state.setChartsCatalog);
+  const greeting = React.useSyncExternalStore(
+    () => () => {},
+    () => {
+      const hour = new Date().getHours();
+      return hour < 12 ? 'Chào buổi sáng' : hour < 18 ? 'Chào buổi chiều' : 'Chào buổi tối';
+    },
+    () => 'Chào mừng trở lại',
+  );
   const [recent, setRecent] = React.useState<Song[]>([]);
   React.useEffect(() => useAudioStore.subscribe((state, previous) => {
     const song = state.currentSong;
@@ -146,6 +174,14 @@ export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retr
   const catalogFailed = status === 'unavailable' || status === 'error';
   const canShowTracks = !rankingUnavailable && !waitingForCatalog && (!catalogFailed || displayedSongs.length > 0);
 
+  const handleChartsFilterChange = async (nextPeriod: ChartsPeriod, nextMood: string) => {
+    setChartsFilters(nextPeriod, nextMood);
+    const updated = await fetchCharts(undefined, { period: nextPeriod, mood: nextMood });
+    if (updated) {
+      setChartsCatalog(updated);
+    }
+  };
+
   return (
     <main id="main-content" tabIndex={-1} aria-label="Thư viện âm nhạc" className="flex-1 overflow-y-auto min-h-0 spotify-scroll catalog-feed flex flex-col">
       <h1 className="sr-only">{activePlaylistId ? playlists.find(p => p.id === activePlaylistId)?.title : view === 'library' ? 'Thư viện' : view === 'charts' ? 'Bảng xếp hạng' : 'Khám phá âm nhạc'}</h1>
@@ -164,7 +200,7 @@ export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retr
       {/* Hero Banner Section (hosts official YouTube IFrame Player when playing YouTube) */}
       {showHeroSection && <section className="catalog-hero" data-video-active={showHeroYouTube || undefined}>
         <div className="catalog-hero-copy">
-          {listener && <p>Xin chào, {listener}</p>}
+          <p>{listener ? `${greeting}, ${listener}` : `${greeting} · DMPTiFy Music AI`}</p>
           <h2>Âm nhạc chạm tới <em>tâm trạng của bạn</em></h2>
           <p>{showHeroYouTube && currentSong
             ? `Đang mở trình phát YouTube chính thức: ${currentSong.title} — ${currentSong.artist}`
@@ -215,18 +251,82 @@ export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retr
           onClick={() => setMood(id)}>{label}</button>)}
       </div>}
 
+      {view === 'discover' && !activePlaylistId && !trimmedQuery && (
+        <section className="mood-hub-section" aria-label="Không gian tâm trạng Mood Hub">
+          <div className="mood-hub-header">
+            <Sparkles size={17} />
+            <h2>Không gian tâm trạng (Mood Hub)</h2>
+          </div>
+          <div className="mood-hub-grid">
+            {moodHubCards.map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                aria-pressed={selectedMood === card.id}
+                onClick={() => setMood(selectedMood === card.id ? 'all' : card.id)}
+                className="mood-hub-card"
+                style={{ backgroundImage: card.tone }}
+              >
+                <strong>{card.title}</strong>
+                <span>{card.desc}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {view === 'charts' && !activePlaylistId && !rankingUnavailable && (
+        <div className="charts-filter-bar" aria-label="Bộ lọc bảng xếp hạng">
+          <div className="charts-filter-group" role="group" aria-label="Kỳ thống kê">
+            {chartPeriods.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={chartsPeriod === p.id}
+                onClick={() => void handleChartsFilterChange(p.id, chartsMood)}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <div className="charts-filter-group" role="group" aria-label="Lọc tâm trạng BXH">
+            {moodChoices.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={chartsMood === id}
+                onClick={() => void handleChartsFilterChange(chartsPeriod, id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Featured Tracks Section */}
       {canShowTracks && <section className="flex flex-col gap-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <Music2 className="w-5 h-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
             <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
               {activePlaylistId ? playlists.find(p => p.id === activePlaylistId)?.title : view === 'library' ? 'Bài hát đã thích' : view === 'charts' ? 'Bảng xếp hạng nghe nhiều' : 'Bài hát dành cho bạn'}
             </h2>
           </div>
-          <span aria-live="polite" className="text-xs text-slate-600 dark:text-slate-400 font-medium tabular-nums">
-            {displayedSongs.length} bài hát
-          </span>
+          <div className="flex items-center gap-3">
+            {activePlaylistId && (
+              <Link
+                href={`/playlist/${encodeURIComponent(activePlaylistId)}`}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border-hairline bg-surface-card px-3.5 py-1.5 text-xs font-semibold text-emerald-600 hover:bg-surface-card-hover dark:text-emerald-400"
+              >
+                <span>Xem trang chi tiết</span>
+                <ExternalLink size={13} />
+              </Link>
+            )}
+            <span aria-live="polite" className="text-xs text-slate-600 dark:text-slate-400 font-medium tabular-nums">
+              {displayedSongs.length} bài hát
+            </span>
+          </div>
         </div>
 
         {activePlaylist && owner && activePlaylist.userId === owner && <details>

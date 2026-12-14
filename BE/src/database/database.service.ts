@@ -1,9 +1,12 @@
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import {
+  BadRequestException,
   Inject,
   Injectable,
+  Logger,
   ConflictException,
+  NotFoundException,
   ServiceUnavailableException,
   type OnModuleDestroy,
   type OnModuleInit,
@@ -25,10 +28,12 @@ import { extractYoutubeVideoId } from '../common/utils/youtube-url.util.js';
 import { AppConfigService } from '../config/env.config.js';
 import { originalCatalogAttribution, visibleSongWhere } from './catalog-visibility.js';
 import {
+  INITIAL_ADMIN_USER,
   INITIAL_PLAYLISTS,
   INITIAL_SONGS,
   INITIAL_USER,
   INITIAL_USER_LIKED_SONG_IDS,
+  INITIAL_VIP_USER,
   MOOD_DEFAULT_COVER,
   VPOP_INITIAL_LIKED_SONG_IDS,
   VPOP_SHOWCASE_PLAYLISTS,
@@ -76,6 +81,24 @@ interface InMemoryPlaylistRecord {
   createdAt: Date;
 }
 
+interface InMemoryListeningSession {
+  id: string;
+  requestKey: string;
+  actorKey: string;
+  userId?: string;
+  songId: string;
+  startedAt: Date;
+  qualifiedAt: Date | null;
+  listenedSeconds: number | null;
+}
+
+export interface InMemoryPlaybackPreferences {
+  volume: number;
+  mode: 'NORMAL' | 'SHUFFLE' | 'REPEAT_ALL' | 'REPEAT_ONE';
+  crossfadeEnabled: boolean;
+  crossfadeDuration: number;
+}
+
 interface InMemoryStore {
   users: Map<string, UserRecord>;
   songs: Map<string, SeedSongRecord>;
@@ -83,6 +106,8 @@ interface InMemoryStore {
   playlists: Map<string, InMemoryPlaylistRecord>;
   aiChatLogs: AiChatLogRecord[];
   payments: Map<string, PaymentTransactionRecord>;
+  listeningSessions: InMemoryListeningSession[];
+  playbackPreferences: Map<string, InMemoryPlaybackPreferences>;
 }
 
 function normalizeSearchText(value: string): string {
@@ -179,6 +204,10 @@ function mapSongToDto(
 function buildInitialStore(includeShowcase = false): InMemoryStore {
   const users = new Map<string, UserRecord>();
   users.set(INITIAL_USER.id, cloneUser(INITIAL_USER));
+  if (includeShowcase) {
+    users.set(INITIAL_VIP_USER.id, cloneUser(INITIAL_VIP_USER));
+    users.set(INITIAL_ADMIN_USER.id, cloneUser(INITIAL_ADMIN_USER));
+  }
 
   const songs = new Map<string, SeedSongRecord>();
   const seedSongs = includeShowcase ? VPOP_SHOWCASE_SONGS : INITIAL_SONGS;
@@ -213,6 +242,8 @@ function buildInitialStore(includeShowcase = false): InMemoryStore {
     playlists,
     aiChatLogs: [],
     payments: new Map(),
+    listeningSessions: [],
+    playbackPreferences: new Map(),
   };
 }
 
@@ -302,6 +333,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.requirePrisma();
   }
 
+  async getPrismaOptional(): Promise<PrismaClient | null> {
+    await this.ensureInitialized();
+    return this.prisma;
+  }
+
   async requirePrisma(): Promise<PrismaClient> {
     await this.ensureInitialized();
     if (!this.prisma) {
@@ -319,6 +355,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const user = this.mem.users.get(userId);
     if (user) user.sessionVersion = (user.sessionVersion ?? 0) + 1;
   }
+  private readonly logger = new Logger(DatabaseService.name);
   private mode: DatabaseDriverMode = 'in-memory-fallback';
   private prisma: PrismaClient | null = null;
   private mem: InMemoryStore = buildInitialStore(false);
@@ -352,8 +389,55 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    this.prisma = new PrismaClient({ datasourceUrl: this.config.databaseUrl });
+    const client = new PrismaClient({ datasourceUrl: this.config.databaseUrl });
+    if (this.config.devFallbackMemory && this.config.nodeEnv === 'development') {
+      try {
+        await this.withTimeout(client.$queryRaw`SELECT 1`, 1500);
+        this.prisma = client;
+        this.mode = 'prisma-mysql';
+        await this.ensureDevDemoUsers(client);
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'MySQL unreachable';
+        this.logger.warn(
+          `MySQL unavailable in development (${message}). Falling back to seeded 3NF in-memory store.`,
+        );
+        await client.$disconnect().catch(() => {});
+        this.prisma = null;
+        this.mode = 'in-memory-fallback';
+        this.mem = buildInitialStore(true);
+        return;
+      }
+    }
+
+    this.prisma = client;
     this.mode = 'prisma-mysql';
+  }
+
+  private async ensureDevDemoUsers(client: PrismaClient): Promise<void> {
+    for (const seedUser of [INITIAL_ADMIN_USER, INITIAL_VIP_USER]) {
+      try {
+        await client.user.upsert({
+          where: { email: seedUser.email },
+          update: {},
+          create: {
+            id: seedUser.id,
+            email: seedUser.email,
+            passwordHash: seedUser.passwordHash,
+            fullName: seedUser.fullName,
+            avatarUrl: seedUser.avatarUrl,
+            googleId: seedUser.googleId,
+            role: seedUser.role,
+            planTier: seedUser.planTier,
+            vipExpiresAt: seedUser.vipExpiresAt,
+          },
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Skipped seeding demo user ${seedUser.email}: ${error instanceof Error ? error.message : 'unknown error'}`,
+        );
+      }
+    }
   }
 
   async refreshPlaylistCoversFromFirstSong(): Promise<void> {
@@ -1465,5 +1549,436 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       transaction: clonePayment(payment),
       user: user ? cloneUser(user) : undefined,
     };
+  }
+
+  async updateUserProfile(
+    userId: string,
+    patch: { fullName?: string; avatarUrl?: string | null },
+  ): Promise<UserRecord> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const updated = await this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(patch.fullName !== undefined ? { fullName: patch.fullName } : {}),
+          ...(patch.avatarUrl !== undefined ? { avatarUrl: patch.avatarUrl } : {}),
+        },
+      });
+      return mapPrismaUser(updated);
+    }
+
+    const user = this.mem.users.get(userId);
+    if (!user) throw new NotFoundException('User not found');
+    if (patch.fullName !== undefined) user.fullName = patch.fullName;
+    if (patch.avatarUrl !== undefined) user.avatarUrl = patch.avatarUrl;
+    return cloneUser(user);
+  }
+
+  async updateUserPasswordHash(userId: string, passwordHash: string): Promise<UserRecord> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const updated = await this.prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash, sessionVersion: { increment: 1 } },
+      });
+      return mapPrismaUser(updated);
+    }
+
+    const user = this.mem.users.get(userId);
+    if (!user) throw new NotFoundException('User not found');
+    user.passwordHash = passwordHash;
+    user.sessionVersion = (user.sessionVersion ?? 0) + 1;
+    return cloneUser(user);
+  }
+
+  async listUserPayments(userId: string): Promise<PaymentTransactionRecord[]> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const rows = await this.prisma.paymentTransaction.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      });
+      return rows.map(mapPrismaPayment);
+    }
+
+    return Array.from(this.mem.payments.values())
+      .filter((p) => p.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map(clonePayment);
+  }
+
+  startListeningInMemory(songId: string, requestKey: string, actorKey: string, userId?: string) {
+    const existing = this.mem.listeningSessions.find(
+      (s) => s.actorKey === actorKey && s.requestKey === requestKey,
+    );
+    if (existing) {
+      if (existing.songId !== songId) throw new ConflictException('Idempotency key already used');
+      return existing;
+    }
+    const created: InMemoryListeningSession = {
+      id: `ls-${randomUUID()}`,
+      requestKey,
+      actorKey,
+      userId,
+      songId,
+      startedAt: new Date(),
+      qualifiedAt: null,
+      listenedSeconds: null,
+    };
+    this.mem.listeningSessions.push(created);
+    return created;
+  }
+
+  completeListeningInMemory(sessionId: string, actorKey: string, reported: number, threshold: number, duration: number) {
+    const session = this.mem.listeningSessions.find(
+      (s) => s.id === sessionId && s.actorKey === actorKey,
+    );
+    if (!session) throw new NotFoundException('Listening session not found');
+    if (session.qualifiedAt) return { qualified: true };
+    const now = new Date();
+    const elapsed = Math.floor((now.getTime() - session.startedAt.getTime()) / 1000);
+    if (reported < threshold || reported > duration || reported > elapsed + 1) {
+      throw new BadRequestException('Listening threshold or elapsed time is invalid');
+    }
+    session.qualifiedAt = now;
+    session.listenedSeconds = reported;
+    const song = this.mem.songs.get(session.songId);
+    if (song) song.playCount += 1;
+    return { qualified: true };
+  }
+
+  listListeningHistoryInMemory(userId: string) {
+    const items = this.mem.listeningSessions
+      .filter((s) => s.userId === userId && s.qualifiedAt !== null)
+      .sort((a, b) => (b.qualifiedAt?.getTime() ?? 0) - (a.qualifiedAt?.getTime() ?? 0))
+      .slice(0, 30)
+      .map((s) => {
+        const song = this.mem.songs.get(s.songId);
+        return {
+          id: s.id,
+          songId: s.songId,
+          qualifiedAt: s.qualifiedAt,
+          listenedSeconds: s.listenedSeconds,
+          song: {
+            title: song?.title ?? 'Bài hát đã xóa',
+            artist: song?.artist ?? 'DMPTiFy',
+            coverUrl: song?.coverUrl ?? '/covers/cover-1.svg',
+          },
+        };
+      });
+    return { items, nextCursor: null };
+  }
+
+  getPlaybackPreferencesInMemory(userId: string): InMemoryPlaybackPreferences {
+    return (
+      this.mem.playbackPreferences.get(userId) ?? {
+        volume: 0.75,
+        mode: 'NORMAL',
+        crossfadeEnabled: true,
+        crossfadeDuration: 5,
+      }
+    );
+  }
+
+  savePlaybackPreferencesInMemory(userId: string, prefs: InMemoryPlaybackPreferences) {
+    this.mem.playbackPreferences.set(userId, prefs);
+    return prefs;
+  }
+
+  async getAdminOverview() {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const [totalUsers, vipUsers, suspendedUsers, totalSongs, vipSongs, totalPlaylists, paidAgg, paidCount, topSongs, moodGroups, recentPayments] =
+        await Promise.all([
+          this.prisma.user.count(),
+          this.prisma.user.count({ where: { planTier: 'VIP' } }),
+          this.prisma.user.count({ where: { status: 'SUSPENDED' } }),
+          this.prisma.song.count({ where: visibleSongWhere }),
+          this.prisma.song.count({ where: { ...visibleSongWhere, isVipOnly: true } }),
+          this.prisma.playlist.count(),
+          this.prisma.paymentTransaction.aggregate({ where: { status: 'PAID' }, _sum: { amountVnd: true } }),
+          this.prisma.paymentTransaction.count({ where: { status: 'PAID' } }),
+          this.prisma.song.findMany({
+            where: visibleSongWhere,
+            orderBy: { playCount: 'desc' },
+            take: 8,
+            select: { id: true, title: true, artist: true, mood: true, playCount: true, isVipOnly: true, coverUrl: true },
+          }),
+          this.prisma.song.groupBy({ by: ['mood'], where: visibleSongWhere, _count: { _all: true }, _sum: { playCount: true } }),
+          this.prisma.paymentTransaction.findMany({
+            orderBy: { createdAt: 'desc' },
+            take: 10,
+            include: { user: { select: { email: true, fullName: true } } },
+          }),
+        ]);
+      const totalPlaysAgg = await this.prisma.song.aggregate({ where: visibleSongWhere, _sum: { playCount: true } });
+      return {
+        stats: {
+          totalUsers,
+          vipUsers,
+          suspendedUsers,
+          totalSongs,
+          vipSongs,
+          totalPlaylists,
+          totalPlays: totalPlaysAgg._sum.playCount ?? 0,
+          paidTransactions: paidCount,
+          totalRevenueVnd: paidAgg._sum.amountVnd ?? 0,
+        },
+        topSongs,
+        moodDistribution: moodGroups.map((g) => ({ mood: g.mood, count: g._count._all, plays: g._sum.playCount ?? 0 })),
+        recentPayments: recentPayments.map((p) => ({
+          ...mapPrismaPayment(p),
+          userEmail: p.user.email,
+          userFullName: p.user.fullName,
+        })),
+      };
+    }
+
+    const users = Array.from(this.mem.users.values());
+    const songs = Array.from(this.mem.songs.values());
+    const payments = Array.from(this.mem.payments.values());
+    const paidPayments = payments.filter((p) => p.status === 'PAID');
+    const moodMap = new Map<string, { mood: string; count: number; plays: number }>();
+    for (const s of songs) {
+      const entry = moodMap.get(s.mood) ?? { mood: s.mood, count: 0, plays: 0 };
+      entry.count += 1;
+      entry.plays += s.playCount;
+      moodMap.set(s.mood, entry);
+    }
+    return {
+      stats: {
+        totalUsers: users.length,
+        vipUsers: users.filter((u) => u.planTier === 'VIP').length,
+        suspendedUsers: users.filter((u) => u.status === 'SUSPENDED').length,
+        totalSongs: songs.length,
+        vipSongs: songs.filter((s) => s.isVipOnly).length,
+        totalPlaylists: this.mem.playlists.size,
+        totalPlays: songs.reduce((acc, s) => acc + s.playCount, 0),
+        paidTransactions: paidPayments.length,
+        totalRevenueVnd: paidPayments.reduce((acc, p) => acc + p.amountVnd, 0),
+      },
+      topSongs: [...songs]
+        .sort((a, b) => b.playCount - a.playCount)
+        .slice(0, 8)
+        .map(({ id, title, artist, mood, playCount, isVipOnly, coverUrl }) => ({
+          id,
+          title,
+          artist,
+          mood,
+          playCount,
+          isVipOnly,
+          coverUrl,
+        })),
+      moodDistribution: Array.from(moodMap.values()),
+      recentPayments: [...payments]
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .slice(0, 10)
+        .map((p) => {
+          const u = this.mem.users.get(p.userId);
+          return { ...clonePayment(p), userEmail: u?.email ?? p.userId, userFullName: u?.fullName ?? 'Người dùng' };
+        }),
+    };
+  }
+
+  async adminListUsers(params?: { q?: string; role?: UserRole; planTier?: PlanTier; status?: 'ACTIVE' | 'SUSPENDED' }) {
+    await this.ensureInitialized();
+    const q = params?.q ? normalizeSearchText(params.q.trim()) : '';
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const rows = await this.prisma.user.findMany({
+        where: {
+          ...(params?.role ? { role: params.role } : {}),
+          ...(params?.planTier ? { planTier: params.planTier } : {}),
+          ...(params?.status ? { status: params.status } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+      return rows
+        .map(mapPrismaUser)
+        .filter((u) => !q || normalizeSearchText(`${u.fullName} ${u.email}`).includes(q));
+    }
+
+    return Array.from(this.mem.users.values())
+      .filter((u) => {
+        if (params?.role && u.role !== params.role) return false;
+        if (params?.planTier && u.planTier !== params.planTier) return false;
+        if (params?.status && (u.status ?? 'ACTIVE') !== params.status) return false;
+        if (q && !normalizeSearchText(`${u.fullName} ${u.email}`).includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map(cloneUser);
+  }
+
+  async adminUpdateUser(
+    userId: string,
+    patch: { role?: UserRole; planTier?: PlanTier; status?: 'ACTIVE' | 'SUSPENDED'; vipExpiresAt?: Date | null },
+  ): Promise<UserRecord> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const updated = await this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(patch.role !== undefined ? { role: patch.role } : {}),
+          ...(patch.planTier !== undefined ? { planTier: patch.planTier } : {}),
+          ...(patch.status !== undefined ? { status: patch.status } : {}),
+          ...(patch.vipExpiresAt !== undefined ? { vipExpiresAt: patch.vipExpiresAt } : {}),
+          ...(patch.status === 'SUSPENDED' ? { sessionVersion: { increment: 1 } } : {}),
+        },
+      });
+      return mapPrismaUser(updated);
+    }
+
+    const user = this.mem.users.get(userId);
+    if (!user) throw new NotFoundException('User not found');
+    if (patch.role !== undefined) user.role = patch.role;
+    if (patch.planTier !== undefined) user.planTier = patch.planTier;
+    if (patch.status !== undefined) {
+      user.status = patch.status;
+      if (patch.status === 'SUSPENDED') user.sessionVersion = (user.sessionVersion ?? 0) + 1;
+    }
+    if (patch.vipExpiresAt !== undefined) user.vipExpiresAt = patch.vipExpiresAt;
+    return cloneUser(user);
+  }
+
+  async adminListSongs(params?: { q?: string; mood?: string; vipOnly?: boolean }) {
+    await this.ensureInitialized();
+    const q = params?.q ? normalizeSearchText(params.q.trim()) : '';
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const rows = await this.prisma.song.findMany({
+        where: {
+          ...visibleSongWhere,
+          ...(params?.mood && params.mood !== 'all' ? { mood: params.mood as MoodType } : {}),
+          ...(params?.vipOnly !== undefined ? { isVipOnly: params.vipOnly } : {}),
+        },
+        orderBy: [{ createdAt: 'desc' }, { playCount: 'desc' }],
+        take: 150,
+      });
+      return rows
+        .map((row) => mapSongToDto(row, false))
+        .filter((s) => !q || normalizeSearchText(`${s.title} ${s.artist} ${s.album}`).includes(q));
+    }
+
+    return Array.from(this.mem.songs.values())
+      .filter((s) => {
+        if (params?.mood && params.mood !== 'all' && s.mood !== params.mood) return false;
+        if (params?.vipOnly !== undefined && s.isVipOnly !== params.vipOnly) return false;
+        if (q && !normalizeSearchText(`${s.title} ${s.artist} ${s.album}`).includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((s) => mapSongToDto(s, false));
+  }
+
+  async adminCreateSong(input: UpsertSongInput): Promise<SongDto> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const created = await this.prisma.song.create({
+        data: {
+          id: input.id,
+          title: input.title,
+          artist: input.artist,
+          album: input.album,
+          duration: input.duration,
+          audioUrl: input.audioUrl,
+          coverUrl: input.coverUrl,
+          lyricsUrl: input.lyricsUrl ?? null,
+          mood: input.mood,
+          moodLabel: input.moodLabel,
+          bpm: input.bpm,
+          playCount: input.playCount ?? 0,
+          isVipOnly: input.isVipOnly ?? false,
+        },
+      });
+      return mapSongToDto(created, false);
+    }
+
+    const record: SeedSongRecord = {
+      id: input.id,
+      title: input.title,
+      artist: input.artist,
+      album: input.album,
+      duration: input.duration,
+      audioUrl: input.audioUrl,
+      coverUrl: input.coverUrl,
+      lyricsUrl: input.lyricsUrl ?? '',
+      mood: input.mood,
+      moodLabel: input.moodLabel,
+      bpm: input.bpm,
+      playCount: input.playCount ?? 0,
+      isVipOnly: input.isVipOnly ?? false,
+      createdAt: new Date(),
+    };
+    this.mem.songs.set(record.id, record);
+    return mapSongToDto(record, false);
+  }
+
+  async adminUpdateSong(
+    songId: string,
+    patch: Partial<{
+      title: string;
+      artist: string;
+      album: string;
+      duration: number;
+      audioUrl: string;
+      coverUrl: string;
+      lyricsUrl: string | null;
+      mood: MoodType;
+      moodLabel: string;
+      bpm: number;
+      isVipOnly: boolean;
+    }>,
+  ): Promise<SongDto> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const updated = await this.prisma.song.update({
+        where: { id: songId },
+        data: patch,
+      });
+      return mapSongToDto(updated, false);
+    }
+
+    const existing = this.mem.songs.get(songId);
+    if (!existing) throw new NotFoundException(`Song ${songId} not found`);
+    Object.assign(existing, patch);
+    return mapSongToDto(existing, false);
+  }
+
+  async adminDeleteSong(songId: string): Promise<{ deleted: true; id: string }> {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      await this.prisma.song.delete({ where: { id: songId } });
+      return { deleted: true, id: songId };
+    }
+    if (!this.mem.songs.delete(songId)) {
+      throw new NotFoundException(`Song ${songId} not found`);
+    }
+    return { deleted: true, id: songId };
+  }
+
+  async adminListPayments(status?: PaymentStatus) {
+    await this.ensureInitialized();
+    if (this.mode === 'prisma-mysql' && this.prisma) {
+      const rows = await this.prisma.paymentTransaction.findMany({
+        where: status ? { status } : undefined,
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: { user: { select: { email: true, fullName: true } } },
+      });
+      return rows.map((p) => ({
+        ...mapPrismaPayment(p),
+        userEmail: p.user.email,
+        userFullName: p.user.fullName,
+      }));
+    }
+
+    return Array.from(this.mem.payments.values())
+      .filter((p) => !status || p.status === status)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((p) => {
+        const u = this.mem.users.get(p.userId);
+        return { ...clonePayment(p), userEmail: u?.email ?? p.userId, userFullName: u?.fullName ?? 'Người dùng' };
+      });
   }
 }

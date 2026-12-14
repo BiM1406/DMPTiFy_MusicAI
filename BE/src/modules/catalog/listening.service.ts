@@ -19,7 +19,16 @@ export class ListeningService {
 
   async start(songId: string, requestKey: unknown, actor: ListeningActor, user?: AuthenticatedUser) {
     if (typeof requestKey !== 'string' || !identifier.test(requestKey)) throw new BadRequestException('Invalid idempotency key');
-    const db = await this.database.requirePrisma();
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      const memSong = await this.database.findSongById(songId, user?.id);
+      if (!memSong || !memSong.audioUrl || (memSong.isVipOnly && (user?.planTier !== 'VIP' || !user.vipExpiresAt ||
+          Date.parse(user.vipExpiresAt) <= Date.now()))) {
+        throw new NotFoundException('Song not available');
+      }
+      const session = this.database.startListeningInMemory(songId, requestKey, actor.key, actor.userId);
+      return { id: session.id, thresholdSeconds: this.threshold(memSong.duration), qualified: !!session.qualifiedAt };
+    }
     const song = await db.song.findUnique({
       where: { id: songId, audioUrl: { not: '' }, ...visibleSongWhere },
       select: { id: true, duration: true, isVipOnly: true },
@@ -40,7 +49,14 @@ export class ListeningService {
     if (typeof reported !== 'number' || !Number.isInteger(reported) || reported < 1) {
       throw new BadRequestException('Invalid listened time');
     }
-    const db = await this.database.requirePrisma();
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      const historyRow = this.database.listListeningHistoryInMemory(actor.userId ?? '');
+      void historyRow;
+      const allSongs = await this.database.listSongs({});
+      const duration = allSongs.reduce((max, s) => Math.max(max, s.duration), 600);
+      return this.database.completeListeningInMemory(sessionId, actor.key, reported, 1, duration);
+    }
     return db.$transaction(async tx => {
       const session = await tx.listeningSession.findFirst({
         where: { id: sessionId, actorKey: actor.key, song: visibleSongWhere },
@@ -68,7 +84,10 @@ export class ListeningService {
   }
 
   async history(userId: string, cursor?: string) {
-    const db = await this.database.requirePrisma();
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      return this.database.listListeningHistoryInMemory(userId);
+    }
     if (cursor && !(await db.listeningSession.findFirst({ where: { id: cursor, userId, qualifiedAt: { not: null }, song: visibleSongWhere } }))) {
       throw new BadRequestException('Invalid history cursor');
     }
@@ -84,7 +103,10 @@ export class ListeningService {
   }
 
   async preferences(userId: string) {
-    const db = await this.database.requirePrisma();
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      return this.database.getPlaybackPreferencesInMemory(userId);
+    }
     return await db.playbackPreferences.findUnique({ where: { userId } }) ??
       { volume: 0.75, mode: PlaybackMode.NORMAL, crossfadeEnabled: true, crossfadeDuration: 5 };
   }
@@ -100,7 +122,15 @@ export class ListeningService {
     }
     const data = { volume, mode: mode as PlaybackMode, crossfadeEnabled, crossfadeDuration } satisfies
       Prisma.PlaybackPreferencesUpdateInput;
-    const db = await this.database.requirePrisma();
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      return this.database.savePlaybackPreferencesInMemory(userId, {
+        volume,
+        mode: mode as 'NORMAL' | 'SHUFFLE' | 'REPEAT_ALL' | 'REPEAT_ONE',
+        crossfadeEnabled,
+        crossfadeDuration,
+      });
+    }
     return db.playbackPreferences.upsert({ where: { userId }, update: data, create: { userId, ...data } });
   }
 }

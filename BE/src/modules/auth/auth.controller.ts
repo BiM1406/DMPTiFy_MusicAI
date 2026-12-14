@@ -6,10 +6,11 @@ import {
   HttpStatus,
   Inject,
   Post,
+  Req,
   Res,
   UnauthorizedException,
 } from '@nestjs/common';
-import type { CookieOptions, Response } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import { AppConfigService } from '../../config/env.config.js';
 import { ok } from '../../common/api-response.js';
 import { CurrentUser, Public } from '../../common/decorators/auth.decorators.js';
@@ -21,7 +22,11 @@ import {
   type LoginInput,
 } from './auth.service.js';
 import { OtpService } from './otp.service.js';
-import { SESSION_COOKIE } from './session-cookie.js';
+import {
+  REFRESH_COOKIE,
+  REFRESH_TOKEN_TTL_SECONDS,
+  SESSION_COOKIE,
+} from './session-cookie.js';
 
 @Controller('v1/auth')
 export class AuthController {
@@ -39,6 +44,24 @@ export class AuthController {
       path: '/api',
       ...(remember ? { maxAge: this.config.jwtExpiresInSeconds * 1000 } : {}),
     };
+  }
+
+  private refreshCookieOptions(remember = true): CookieOptions {
+    return {
+      httpOnly: true,
+      secure: this.config.nodeEnv === 'production',
+      sameSite: 'lax',
+      path: '/api/v1/auth',
+      ...(remember ? { maxAge: REFRESH_TOKEN_TTL_SECONDS * 1000 } : {}),
+    };
+  }
+
+  private extractCookie(cookieHeader: string | undefined, name: string): string | undefined {
+    return cookieHeader
+      ?.split(';')
+      .map(value => value.trim())
+      .find(value => value.startsWith(`${name}=`))
+      ?.slice(name.length + 1);
   }
 
   @Public()
@@ -89,7 +112,9 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async login(@Body() body: LoginInput, @Res({ passthrough: true }) response: Response) {
     const result = await this.authService.login(body);
-    response.cookie(SESSION_COOKIE, result.accessToken, this.cookieOptions(body?.rememberMe !== false));
+    const remember = body?.rememberMe !== false;
+    response.cookie(SESSION_COOKIE, result.accessToken, this.cookieOptions(remember));
+    response.cookie(REFRESH_COOKIE, result.refreshToken, this.refreshCookieOptions(remember));
     return ok(result);
   }
 
@@ -100,6 +125,26 @@ export class AuthController {
   async googleLogin(@Body() body: GoogleLoginInput, @Res({ passthrough: true }) response: Response) {
     const result = await this.authService.googleLogin(body);
     response.cookie(SESSION_COOKIE, result.accessToken, this.cookieOptions(true));
+    response.cookie(REFRESH_COOKIE, result.refreshToken, this.refreshCookieOptions(true));
+    return ok(result);
+  }
+
+  @Public()
+  @RateLimit({ limit: 30, windowMs: 60_000 })
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  async refresh(
+    @Body() body: { refreshToken?: string } | undefined,
+    @Req() request: Request | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const cookieToken = this.extractCookie(request?.headers?.cookie, REFRESH_COOKIE);
+    const rawToken = typeof body?.refreshToken === 'string' && body.refreshToken.trim()
+      ? body.refreshToken.trim()
+      : cookieToken ?? '';
+    const result = await this.authService.refreshSession(rawToken);
+    response.cookie(SESSION_COOKIE, result.accessToken, this.cookieOptions(true));
+    response.cookie(REFRESH_COOKIE, result.refreshToken, this.refreshCookieOptions(true));
     return ok(result);
   }
 
@@ -108,6 +153,7 @@ export class AuthController {
   async logout(@CurrentUser() user: AuthenticatedUser, @Res({ passthrough: true }) response: Response) {
     await this.authService.logout(user.id);
     response.clearCookie(SESSION_COOKIE, this.cookieOptions());
+    response.clearCookie(REFRESH_COOKIE, this.refreshCookieOptions());
     return ok({ revoked: true });
   }
 

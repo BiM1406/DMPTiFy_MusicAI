@@ -187,6 +187,7 @@ async function requestApiDetailed<T>(
     signal?: AbortSignal;
     timeoutMs?: number;
     headers?: Record<string, string>;
+    skipRefresh?: boolean;
   } = {},
 ): Promise<ApiMutationResult<T>> {
   if (typeof fetch !== 'function') {
@@ -235,6 +236,25 @@ async function requestApiDetailed<T>(
     } | null;
 
     if (!response.ok) {
+      if (
+        response.status === 401 &&
+        !options.skipRefresh &&
+        !path.startsWith('/v1/auth/')
+      ) {
+        try {
+          const refreshRes = await fetch(`${getApiBaseUrl()}/v1/auth/refresh`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          if (refreshRes.ok) {
+            return requestApiDetailed<T>(path, { ...options, skipRefresh: true });
+          }
+        } catch {
+          // Ignore refresh network failures and surface original 401
+        }
+      }
       const errorMsg =
         typeof payload?.error?.message === 'string' && payload.error.message.trim()
           ? payload.error.message
@@ -294,9 +314,24 @@ export const fetchPlaylistStatus = (signal?: AbortSignal) =>
 
 export async function fetchCharts(
   signal?: AbortSignal,
+  filters?: { period?: string; mood?: string },
 ): Promise<Song[] | null> {
-  const data = await requestApi<Song[]>('/v1/songs/charts', { signal });
+  const params = new URLSearchParams();
+  if (filters?.period && filters.period !== 'all') params.set('period', filters.period);
+  if (filters?.mood && filters.mood !== 'all') params.set('mood', filters.mood);
+  const qs = params.toString();
+  const data = await requestApi<Song[]>(`/v1/songs/charts${qs ? `?${qs}` : ''}`, { signal });
   return Array.isArray(data) ? data : null;
+}
+
+export async function fetchPlaylistDetail(
+  id: string,
+  signal?: AbortSignal,
+): Promise<ApiMutationResult<Playlist & { songs: Song[] }>> {
+  return requestApiDetailed<Playlist & { songs: Song[] }>(
+    `/v1/playlists/${encodeURIComponent(id)}`,
+    { signal },
+  );
 }
 
 export async function fetchPlaylists(
@@ -720,4 +755,175 @@ export async function searchYouTubeMusic(params: {
       error: 'Không thể kết nối máy chủ để tìm kiếm trên YouTube.',
     };
   }
+}
+
+export interface BillingTransactionDto {
+  id: string;
+  txnRef: string;
+  userId: string;
+  amountVnd: number;
+  status: 'PENDING' | 'PAID' | 'FAILED';
+  vnpTransactionNo: string | null;
+  paidAt: string | null;
+  createdAt: string;
+  userEmail?: string;
+  userFullName?: string;
+}
+
+export interface AdminUserDto extends AuthUser {
+  status: 'ACTIVE' | 'SUSPENDED';
+  createdAt: string;
+}
+
+export interface AdminOverviewDto {
+  stats: {
+    totalUsers: number;
+    vipUsers: number;
+    suspendedUsers: number;
+    totalSongs: number;
+    vipSongs: number;
+    totalPlaylists: number;
+    totalPlays: number;
+    paidTransactions: number;
+    totalRevenueVnd: number;
+  };
+  topSongs: Array<{
+    id: string;
+    title: string;
+    artist: string;
+    mood: string;
+    playCount: number;
+    isVipOnly: boolean;
+    coverUrl: string;
+  }>;
+  moodDistribution: Array<{ mood: string; count: number; plays: number }>;
+  recentPayments: BillingTransactionDto[];
+}
+
+export async function updateUserProfileApi(payload: {
+  fullName?: string;
+  avatarUrl?: string | null;
+}): Promise<ApiMutationResult<AuthUser>> {
+  return requestApiDetailed<AuthUser>('/v1/users/profile', {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function uploadUserAvatarApi(payload: {
+  fileName: string;
+  dataBase64: string;
+}): Promise<ApiMutationResult<AuthUser>> {
+  return requestApiDetailed<AuthUser>('/v1/users/avatar', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function changePasswordApi(payload: {
+  currentPassword?: string;
+  newPassword: string;
+}): Promise<ApiMutationResult<{ changed: true; user: AuthUser }>> {
+  return requestApiDetailed<{ changed: true; user: AuthUser }>('/v1/users/change-password', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function fetchBillingHistoryApi(): Promise<ApiMutationResult<BillingTransactionDto[]>> {
+  return requestApiDetailed<BillingTransactionDto[]>('/v1/users/me/billing-history');
+}
+
+export async function fetchAdminOverviewApi(): Promise<ApiMutationResult<AdminOverviewDto>> {
+  return requestApiDetailed<AdminOverviewDto>('/v1/admin/overview');
+}
+
+export async function fetchAdminUsersApi(params?: {
+  q?: string;
+  role?: string;
+  planTier?: string;
+  status?: string;
+}): Promise<ApiMutationResult<AdminUserDto[]>> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set('q', params.q.trim());
+  if (params?.role) qs.set('role', params.role);
+  if (params?.planTier) qs.set('planTier', params.planTier);
+  if (params?.status) qs.set('status', params.status);
+  const query = qs.toString();
+  return requestApiDetailed<AdminUserDto[]>(`/v1/admin/users${query ? `?${query}` : ''}`);
+}
+
+export async function updateAdminUserApi(
+  userId: string,
+  payload: { role?: 'USER' | 'ADMIN'; planTier?: 'FREE' | 'VIP'; status?: 'ACTIVE' | 'SUSPENDED'; vipDays?: number },
+): Promise<ApiMutationResult<AdminUserDto>> {
+  return requestApiDetailed<AdminUserDto>(`/v1/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function fetchAdminSongsApi(params?: {
+  q?: string;
+  mood?: string;
+  vipOnly?: boolean;
+}): Promise<ApiMutationResult<Song[]>> {
+  const qs = new URLSearchParams();
+  if (params?.q?.trim()) qs.set('q', params.q.trim());
+  if (params?.mood && params.mood !== 'all') qs.set('mood', params.mood);
+  if (params?.vipOnly !== undefined) qs.set('vipOnly', String(params.vipOnly));
+  const query = qs.toString();
+  return requestApiDetailed<Song[]>(`/v1/admin/songs${query ? `?${query}` : ''}`);
+}
+
+export async function createAdminSongApi(payload: {
+  title: string;
+  artist: string;
+  album?: string;
+  duration?: number;
+  audioUrl: string;
+  coverUrl?: string;
+  mood?: string;
+  bpm?: number;
+  isVipOnly?: boolean;
+}): Promise<ApiMutationResult<Song>> {
+  return requestApiDetailed<Song>('/v1/admin/songs', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updateAdminSongApi(
+  songId: string,
+  payload: Partial<{
+    title: string;
+    artist: string;
+    album: string;
+    duration: number;
+    audioUrl: string;
+    coverUrl: string;
+    mood: string;
+    bpm: number;
+    isVipOnly: boolean;
+  }>,
+): Promise<ApiMutationResult<Song>> {
+  return requestApiDetailed<Song>(`/v1/admin/songs/${encodeURIComponent(songId)}`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function deleteAdminSongApi(
+  songId: string,
+): Promise<ApiMutationResult<{ deleted: true; id: string }>> {
+  return requestApiDetailed<{ deleted: true; id: string }>(`/v1/admin/songs/${encodeURIComponent(songId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchAdminPaymentsApi(
+  status?: string,
+): Promise<ApiMutationResult<BillingTransactionDto[]>> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return requestApiDetailed<BillingTransactionDto[]>(`/v1/admin/payments${qs}`);
 }

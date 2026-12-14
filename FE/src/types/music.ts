@@ -20,6 +20,10 @@ export interface Song {
   moodLabel: string;
   bpm: number;
   liked?: boolean;
+  isVipOnly?: boolean;
+  rank?: number;
+  rankDelta?: number;
+  isNew?: boolean;
 }
 
 export interface Playlist {

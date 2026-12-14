@@ -4,6 +4,7 @@ import React, { useRef, useEffect, type CSSProperties } from 'react';
 import {
   CircleAlert,
   ExternalLink,
+  Gauge,
   Heart,
   Layers,
   MessageCircle,
@@ -14,12 +15,13 @@ import {
   Search,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { useAudioStore } from '../../store/useAudioStore';
+import { EQ_PRESETS, type EqPreset, useAudioStore } from '../../store/useAudioStore';
 import { CoverImage } from '../common/CoverImage';
 import { resolveEmbeddableSong } from '../../lib/api-client';
 import { useTabVisibility } from '../../hooks/useTabVisibility';
@@ -39,6 +41,85 @@ import {
 import { getYouTubePlaybackAdapter } from '../../lib/youtube-playback-adapter';
 
 const YT_RECOVERY_ERROR_CODES = new Set([2, 5, 100, 101, 150]);
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const;
+
+function SpeedAndEqControl({ isNativeAudio }: { isNativeAudio: boolean }) {
+  const playbackRate = useAudioStore((s) => s.playbackRate);
+  const setPlaybackRate = useAudioStore((s) => s.setPlaybackRate);
+  const eqPreset = useAudioStore((s) => s.eqPreset);
+  const eqGains = useAudioStore((s) => s.eqGains);
+  const setEqPreset = useAudioStore((s) => s.setEqPreset);
+  const setEqGains = useAudioStore((s) => s.setEqGains);
+
+  return (
+    <Popover
+      label="Tốc độ phát và Equalizer"
+      className="player-crossfade"
+      panelClassName="player-eq-settings"
+      side="above"
+      pressed={playbackRate !== 1 || eqPreset !== 'flat'}
+      trigger={
+        <>
+          <SlidersHorizontal size={17} />
+          <small>{playbackRate}x</small>
+        </>
+      }
+    >
+      <div className="player-eq-section">
+        <p className="player-eq-heading"><Gauge size={14} /> Tốc độ phát ({playbackRate}x)</p>
+        <div className="player-speed-pills" role="group" aria-label="Chọn tốc độ phát">
+          {SPEED_OPTIONS.map((rate) => (
+            <button
+              key={rate}
+              type="button"
+              aria-pressed={playbackRate === rate}
+              onClick={() => setPlaybackRate(rate)}
+            >
+              {rate}x
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="player-eq-section">
+        <p className="player-eq-heading">Equalizer {!isNativeAudio && <small>(chỉ áp dụng Audio trực tiếp)</small>}</p>
+        <div className="player-speed-pills" role="group" aria-label="Preset Equalizer">
+          {(Object.keys(EQ_PRESETS) as EqPreset[]).map((presetKey) => (
+            <button
+              key={presetKey}
+              type="button"
+              disabled={!isNativeAudio}
+              aria-pressed={eqPreset === presetKey}
+              onClick={() => setEqPreset(presetKey)}
+            >
+              {EQ_PRESETS[presetKey].label}
+            </button>
+          ))}
+        </div>
+        <div className="player-eq-bands">
+          {(['Bass (120Hz)', 'Mid (1kHz)', 'Treble (8kHz)'] as const).map((bandLabel, idx) => (
+            <label key={bandLabel} className="player-eq-band">
+              <span>{bandLabel} ({eqGains[idx] > 0 ? `+${eqGains[idx]}` : eqGains[idx]} dB)</span>
+              <input
+                type="range"
+                min={-12}
+                max={12}
+                step={1}
+                disabled={!isNativeAudio}
+                value={eqGains[idx]}
+                onChange={(e) => {
+                  const next = [...eqGains] as [number, number, number];
+                  next[idx] = Number(e.target.value);
+                  setEqGains(next);
+                }}
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+    </Popover>
+  );
+}
 
 function CrossfadeControl({ disabled = false }: { disabled?: boolean }) {
   const enabled = useAudioStore((s) => s.crossfadeEnabled);
@@ -108,6 +189,14 @@ export const BottomPlayer: React.FC = () => {
   const standbyAudioRef = useRef<HTMLAudioElement | null>(null);
   const nativeFadeTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const nativeCrossfadeSongIdRef = useRef<string | null>(null);
+  const eqChainRef = useRef<{
+    ctx: AudioContext;
+    low: BiquadFilterNode;
+    mid: BiquadFilterNode;
+    high: BiquadFilterNode;
+  } | null>(null);
+  const playbackRate = useAudioStore((s) => s.playbackRate);
+  const eqGains = useAudioStore((s) => s.eqGains);
 
   const recoveryAttemptedSongIdRef = useRef<string | null>(null);
   const lastHandledRequestRef = useRef<number>(-1);
@@ -146,6 +235,50 @@ export const BottomPlayer: React.FC = () => {
   const capabilities = getPlaybackCapabilities(currentSong);
 
   useEffect(() => useAudioStore.getState().restorePlaybackMode(), []);
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = playbackRate;
+    if (standbyAudioRef.current) standbyAudioRef.current.playbackRate = playbackRate;
+    if (isYtSource) {
+      getYouTubePlaybackAdapter().setPlaybackRate(playbackRate);
+    }
+  }, [playbackRate, isYtSource, songId]);
+
+  useEffect(() => {
+    if (!isNativeSource || !audioRef.current) return;
+    if (!eqChainRef.current && isPlaying && typeof window !== 'undefined' && 'AudioContext' in window) {
+      try {
+        const ctx = new AudioContext();
+        const source = ctx.createMediaElementSource(audioRef.current);
+        const low = ctx.createBiquadFilter();
+        low.type = 'lowshelf';
+        low.frequency.value = 120;
+        const mid = ctx.createBiquadFilter();
+        mid.type = 'peaking';
+        mid.frequency.value = 1000;
+        mid.Q.value = 1;
+        const high = ctx.createBiquadFilter();
+        high.type = 'highshelf';
+        high.frequency.value = 8000;
+        source.connect(low);
+        low.connect(mid);
+        mid.connect(high);
+        high.connect(ctx.destination);
+        eqChainRef.current = { ctx, low, mid, high };
+      } catch {
+        // Gracefully skip Web Audio EQ in restricted browser/test contexts
+      }
+    }
+    const chain = eqChainRef.current;
+    if (chain) {
+      if (isPlaying && chain.ctx.state === 'suspended') {
+        void chain.ctx.resume().catch(() => {});
+      }
+      chain.low.gain.value = eqGains[0];
+      chain.mid.gain.value = eqGains[1];
+      chain.high.gain.value = eqGains[2];
+    }
+  }, [isNativeSource, isPlaying, eqGains]);
 
   // Register singleton YouTubePlaybackAdapter callbacks once
   useEffect(() => {
@@ -534,6 +667,7 @@ export const BottomPlayer: React.FC = () => {
 
   const actions = (
     <>
+      <SpeedAndEqControl isNativeAudio={isNativeSource} />
       <CrossfadeControl disabled={!capabilities.crossfade} />
       <button
         type="button"

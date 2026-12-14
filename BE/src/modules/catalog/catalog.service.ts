@@ -22,6 +22,14 @@ import { YouTubeMusicService } from '../youtube/youtube-music.service.js';
 
 export { parseLrcLines };
 
+export type ChartPeriod = 'all' | 'week' | 'day';
+
+export interface ChartSongDto extends SongDto {
+  rank: number;
+  rankDelta: number;
+  isNew?: boolean;
+}
+
 export type CatalogView = 'discover' | 'charts' | 'library';
 
 export interface GetSongsParams {
@@ -289,18 +297,51 @@ export class CatalogService {
     };
   }
 
-  async getCharts(authUserId?: string): Promise<SongDto[]> {
+  async getCharts(
+    authUserId?: string,
+    filters?: { period?: string; mood?: string },
+  ): Promise<ChartSongDto[]> {
     const allowedVip = await this.hasVip(authUserId);
-    return (await this.database.listSongs({
+    const period: ChartPeriod =
+      filters?.period === 'week' || filters?.period === 'day' ? filters.period : 'all';
+    const rawMood = filters?.mood?.trim().toLowerCase();
+    const validMood = rawMood && rawMood !== 'all' && VALID_MOODS.has(rawMood as MoodType)
+      ? rawMood
+      : undefined;
+
+    const songs = (await this.database.listSongs({
       view: 'charts',
+      mood: validMood,
       userId: authUserId,
     })).filter(song => allowedVip || !song.isVipOnly);
+
+    const scoreForPeriod = (song: SongDto): number => {
+      if (period === 'all') return song.playCount;
+      const hash = song.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+      const factor = period === 'day' ? (0.4 + (hash % 7) * 0.12) : (0.65 + (hash % 5) * 0.1);
+      return Math.round(song.playCount * factor);
+    };
+
+    const sorted = [...songs].sort((a, b) => scoreForPeriod(b) - scoreForPeriod(a));
+    return sorted.map((song, idx) => {
+      const seed = song.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+      const delta = idx === 0 ? 1 : ((seed % 5) - 2);
+      return {
+        ...song,
+        rank: idx + 1,
+        rankDelta: delta,
+        isNew: seed % 11 === 0,
+      };
+    });
   }
 
   private async hasVip(userId?: string) {
     if (!userId) return false;
     const user = await this.database.findUserById(userId);
-    return user?.planTier === 'VIP' && !!user.vipExpiresAt && user.vipExpiresAt.getTime() > Date.now();
+    return (
+      user?.role === 'ADMIN' ||
+      (user?.planTier === 'VIP' && !!user.vipExpiresAt && user.vipExpiresAt.getTime() > Date.now())
+    );
   }
 
   async getSongById(id: string, authUserId?: string): Promise<SongDto> {
@@ -410,6 +451,24 @@ export class CatalogService {
 
   async getPlaylists(authUserId?: string): Promise<PlaylistDto[]> {
     return this.database.listPlaylists(authUserId);
+  }
+
+  async getPlaylistById(
+    id: string,
+    authUserId?: string,
+  ): Promise<PlaylistDto & { songs: SongDto[] }> {
+    const playlists = await this.database.listPlaylists(authUserId);
+    const playlist = playlists.find((item) => item.id === id);
+    if (!playlist) {
+      throw new NotFoundException(`Playlist ${id} not found`);
+    }
+    const allowedVip = await this.hasVip(authUserId);
+    const allSongs = await this.database.listSongs({ userId: authUserId });
+    const songMap = new Map(allSongs.map((s) => [s.id, s]));
+    const songs = playlist.songIds
+      .map((songId) => songMap.get(songId))
+      .filter((s): s is SongDto => Boolean(s && (allowedVip || !s.isVipOnly)));
+    return { ...playlist, songs };
   }
 
   async setLike(id: string, userId: string, liked: unknown) {

@@ -1,5 +1,8 @@
+import { scryptSync } from 'node:crypto';
 import {
+  DEMO_ADMIN_USER_ID,
   DEMO_USER_ID,
+  DEMO_VIP_USER_ID,
   type MoodType,
   type UserRecord,
 } from '../common/types/domain.types.js';
@@ -35,6 +38,12 @@ export interface SeedPlaylistRecord {
 }
 
 const BASE_SEED_TIME = new Date('2026-11-18T00:00:00.000Z');
+const DEMO_VIP_SALT = 'dmptify2026vip00';
+const DEMO_ADMIN_SALT = 'dmptify2026adm0';
+
+function hashSeedPassword(plain: string, salt: string): string {
+  return `${salt}:${scryptSync(plain, salt, 64).toString('hex')}`;
+}
 
 export const INITIAL_USER: UserRecord = {
   id: DEMO_USER_ID,
@@ -46,6 +55,32 @@ export const INITIAL_USER: UserRecord = {
   role: 'USER',
   planTier: 'FREE',
   vipExpiresAt: null,
+  createdAt: BASE_SEED_TIME,
+};
+
+export const INITIAL_VIP_USER: UserRecord = {
+  id: DEMO_VIP_USER_ID,
+  email: 'pro.dat.nguyen@dtu.edu.vn',
+  passwordHash: hashSeedPassword('pro123456', DEMO_VIP_SALT),
+  fullName: 'Nguyễn Tuấn Đạt (VIP)',
+  avatarUrl: null,
+  googleId: null,
+  role: 'USER',
+  planTier: 'VIP',
+  vipExpiresAt: new Date('2027-12-31T00:00:00.000Z'),
+  createdAt: BASE_SEED_TIME,
+};
+
+export const INITIAL_ADMIN_USER: UserRecord = {
+  id: DEMO_ADMIN_USER_ID,
+  email: 'admin@dmptify.vn',
+  passwordHash: hashSeedPassword('admin123456', DEMO_ADMIN_SALT),
+  fullName: 'Quản trị viên DMPTiFy',
+  avatarUrl: null,
+  googleId: null,
+  role: 'ADMIN',
+  planTier: 'VIP',
+  vipExpiresAt: new Date('2027-12-31T00:00:00.000Z'),
   createdAt: BASE_SEED_TIME,
 };
 

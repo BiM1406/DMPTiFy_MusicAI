@@ -13,6 +13,15 @@ import type { YouTubeAdapterState } from '../lib/youtube-playback-adapter';
 
 export type LibraryView = 'discover' | 'charts' | 'library';
 export type PlaybackMode = 'normal' | 'shuffle' | 'repeat-all' | 'repeat-one';
+export type EqPreset = 'flat' | 'bass' | 'vocal' | 'treble' | 'chill';
+export type ChartsPeriod = 'all' | 'week' | 'day';
+export const EQ_PRESETS: Record<EqPreset, { label: string; gains: [number, number, number] }> = {
+  flat: { label: 'Chuẩn', gains: [0, 0, 0] },
+  bass: { label: 'Bass Boost', gains: [7, 1, -1] },
+  vocal: { label: 'Giọng hát', gains: [-2, 6, 3] },
+  treble: { label: 'Sáng & Treble', gains: [-1, 2, 7] },
+  chill: { label: 'Thư giãn', gains: [3, -1, -3] },
+};
 type AdvanceReason = 'manual' | 'ended';
 const playbackModeKey = 'dmptify-playback-mode';
 
@@ -90,6 +99,11 @@ interface AudioStore {
   crossfadeEnabled: boolean;
   crossfadeDuration: number;
   isCrossfading: boolean;
+  playbackRate: number;
+  eqPreset: EqPreset;
+  eqGains: [number, number, number];
+  chartsPeriod: ChartsPeriod;
+  chartsMood: string;
 
   // Actions
   setCurrentSong: (song: Song) => void;
@@ -114,6 +128,11 @@ interface AudioStore {
   toggleCrossfade: () => void;
   setCrossfadeDuration: (seconds: number) => void;
   setIsCrossfading: (isCrossfading: boolean) => void;
+  setPlaybackRate: (rate: number) => void;
+  setEqPreset: (preset: EqPreset) => void;
+  setEqGains: (gains: [number, number, number]) => void;
+  setChartsFilters: (period: ChartsPeriod, mood: string) => void;
+  setChartsCatalog: (charts: Song[] | null) => void;
 
   // Modals & search sync
   toggleLyrics: () => void;
@@ -215,6 +234,11 @@ export const useAudioStore = create<AudioStore>((set, get) => {
   crossfadeEnabled: true,
   crossfadeDuration: 5,
   isCrossfading: false,
+  playbackRate: 1,
+  eqPreset: 'flat',
+  eqGains: [0, 0, 0],
+  chartsPeriod: 'all',
+  chartsMood: 'all',
   setPlaybackError: (playbackError) => set({ playbackError, ...(playbackError ? { isPlaying: false } : {}) }),
   setView: (view, likedSection = false) => set((s) => ({
     view,
@@ -665,6 +689,24 @@ export const useAudioStore = create<AudioStore>((set, get) => {
       };
     }),
   setIsCrossfading: (isCrossfading: boolean) => set({ isCrossfading }),
+  setPlaybackRate: (rate: number) => {
+    const allowed = [0.75, 1, 1.25, 1.5, 2];
+    const next = allowed.includes(rate) ? rate : 1;
+    set({ playbackRate: next });
+  },
+  setEqPreset: (eqPreset: EqPreset) =>
+    set({ eqPreset, eqGains: [...EQ_PRESETS[eqPreset].gains] as [number, number, number] }),
+  setEqGains: (gains: [number, number, number]) =>
+    set({
+      eqGains: gains.map((g) => Math.max(-12, Math.min(12, Math.round(g)))) as [number, number, number],
+    }),
+  setChartsFilters: (chartsPeriod: ChartsPeriod, chartsMood: string) =>
+    set({ chartsPeriod, chartsMood }),
+  setChartsCatalog: (chartsCatalog: Song[] | null) =>
+    set((s) => ({
+      chartsCatalog,
+      ...(s.view === 'charts' && chartsCatalog ? { queue: chartsCatalog } : {}),
+    })),
   resetFilters: () =>
     set({
       searchQuery: '',

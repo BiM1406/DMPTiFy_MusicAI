@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Compass, ChartNoAxesColumn, Library, Plus, Heart, MessageCircle, ListMusic, X, LogIn } from 'lucide-react';
+import Link from 'next/link';
+import { AudioLines, Compass, ChartNoAxesColumn, Library, Plus, Heart, MessageCircle, ListMusic, X, LogIn, User, Shield } from 'lucide-react';
 import { useAudioStore, type LibraryView } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useOpenAuth } from '../auth/useOpenAuth';
@@ -87,7 +88,18 @@ export function Sidebar({ isMobileOpen, onMobileClose, playlistsAvailable }: Sid
         </div>
       </section>
       <div className="sidebar-account">
-        {user ? <p title={user.fullName}>{user.fullName}</p> : <>
+        {user ? (
+          <div className="grid gap-1">
+            <Link href="/profile" title={user.fullName} onClick={onMobileClose}>
+              <User size={15} /><span>{user.fullName}</span>
+            </Link>
+            {user.role === 'ADMIN' && (
+              <Link href="/admin" onClick={onMobileClose}>
+                <Shield size={15} /><span>Quản trị Admin</span>
+              </Link>
+            )}
+          </div>
+        ) : <>
           <p>Đăng nhập để đồng bộ thư viện của bạn.</p>
           <button type="button" onClick={() => { onMobileClose(); login('login'); }}><LogIn size={15} />Đăng nhập</button>
         </>}

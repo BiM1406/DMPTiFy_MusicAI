@@ -95,6 +95,17 @@ body[data-mini-window] { margin: 0; padding: 0; color: var(--text-primary); back
 .player-crossfade-settings { width: min(16rem,82vw); }
 .player-crossfade-settings > label { display: grid; font-size: 13px; gap: 4px; }
 .player-crossfade-settings > button { min-height: 36px; color: var(--accent-color); }
+.player-eq-settings { width: min(21rem, 88vw); display: grid; gap: 12px; }
+.player-eq-section { display: grid; gap: 6px; }
+.player-eq-heading { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.player-eq-heading small { font-weight: 400; color: var(--text-secondary); }
+.player-speed-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.player-speed-pills button { min-height: 34px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--glass-bg-hover); color: var(--text-secondary); }
+.player-speed-pills button[aria-pressed="true"] { background: var(--accent-color); color: var(--background-primary); }
+.player-speed-pills button:disabled { opacity: 0.45; cursor: not-allowed; }
+.player-eq-bands { display: grid; gap: 6px; }
+.player-eq-band { display: grid; gap: 2px; font-size: 11px; color: var(--text-secondary); }
+.player-eq-band input { width: 100%; accent-color: var(--accent-color); }
 .player-more { display: flex; min-height: 42px; align-items: center; gap: 4px; padding-inline: 12px; border-radius: 99px; }
 .player-more:hover, .player-crossfade:hover { background: var(--glass-bg-hover); }
 .lyrics-panel { container: lyrics / inline-size; background-image: radial-gradient(ellipse at 100% 0%,color-mix(in srgb,var(--album-tint) 16%,transparent), transparent 65%); }

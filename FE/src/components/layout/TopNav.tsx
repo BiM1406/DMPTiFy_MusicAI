@@ -1,7 +1,8 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { Ellipsis, LoaderCircle, LogIn, LogOut, Menu, MessageCircle, PictureInPicture2, Search, User, Users, X } from 'lucide-react';
+import Link from 'next/link';
+import { Ellipsis, LoaderCircle, LogIn, LogOut, Menu, MessageCircle, PictureInPicture2, Search, Shield, User, Users, X } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useJamStore } from '../../store/useJamStore';
@@ -56,7 +57,11 @@ export function TopNav({ onMenuClick }: { onMenuClick: () => void }) {
       </span>
       {user ? <Popover label="Tài khoản của tôi" className="header-action account-action" trigger={<User size={18} />}>
         {close => <div className="header-menu-group account-menu">
-          <div><strong>{user.fullName}</strong><span>{user.email}</span><span>{user.planTier}</span></div>
+          <div><strong>{user.fullName}</strong><span>{user.email}</span><span>{user.role === 'ADMIN' ? 'ADMIN · ' : ''}{user.planTier}</span></div>
+          <Link href="/profile" onClick={close}><User size={16} />Hồ sơ & Lịch sử</Link>
+          {user.role === 'ADMIN' && (
+            <Link href="/admin" onClick={close}><Shield size={16} />Bảng điều khiển Admin</Link>
+          )}
           <AccountActions key={user.id} onError={setDataError} />
           <button type="button" onClick={() => { close(); void logout(); }}><LogOut size={16} />Đăng xuất</button>
         </div>}

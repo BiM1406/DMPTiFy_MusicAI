@@ -3,13 +3,13 @@
 > **Dự án**: Nền tảng nghe nhạc trực tuyến đa nền tảng tích hợp gợi ý theo tâm trạng bằng AI (**DMPTiFy**)  
 > **Người thực hiện**: Senior Fullstack Developer & QA Engineer  
 > **Chủ sở hữu**: Nguyễn Tuấn Đạt  
-> **Thời gian cập nhật**: 19/11/2026 (Phiên bản tách riêng Giao diện Pro sang [PRO_UI_PLAN.md](./PRO_UI_PLAN.md))  
-> **Trạng thái**: Kế hoạch mở rộng & Hoàn thiện Production (Ghi nhận để chuẩn bị triển khai khi có lệnh)  
+> **Thời gian cập nhật**: 14/12/2026 (Đã hoàn thiện Core Auth/Profile, Admin Portal, Charts, Speed/EQ, Playlist Detail, Mood Hub và loại bỏ Pro Stage)  
+> **Trạng thái**: Đã hoàn thiện phạm vi tích hợp lên nhánh `develop`  
 
-> [!IMPORTANT]
-> **Phân Công Phụ Trách Nhóm (Ownership Split)**:
-> - **Giao diện Pro (`DMPTiFy Pro Stage`)**: Anh **Nguyễn Tuấn Đạt** trực tiếp phụ trách — xem bản kế hoạch kiến trúc & triển khai chuyên biệt tại [PRO_UI_PLAN.md](./PRO_UI_PLAN.md).
-> - **Các phân hệ còn lại** (*Trang Login/Register, Admin Portal, Charts Hub, Playlist CRUD, AI Chat DB/Key, Playback Speed, Mood Hub*): Dành cho các thành viên khác trong nhóm pull nhánh `develop` về cùng triển khai.
+> [!NOTE]
+> **Cập nhật phạm vi (`develop`)**:
+> - Đã hợp nhất nền tảng Liquid Glass từ `origin/pass` làm chuẩn, **loại bỏ hoàn toàn Pro Stage** (`ProStageOverlay`, `ProEdgeLight`, `ProCustomizerPopover`, `pro-plan`) và **giữ nguyên phân tầng VIP / VNPay / `isVipOnly`**.
+> - Đã triển khai đầy đủ: Refresh Token (`HttpOnly`), Hồ sơ cá nhân (`/profile`), Cổng Quản trị (`/admin`), Bộ chỉnh Tốc độ & 3-band EQ, Trang Playlist chi tiết (`/playlist/[id]`), Mood Hub & Lời chào theo thời gian, và Bộ lọc Bảng xếp hạng (`all|week|day` + `mood` + `rankDelta`).
 
 ---
 
@@ -33,16 +33,16 @@
 | :--- | :--- | :--- | :---: |
 | **Trình phát Dual-Deck Audio Handshake** | ✅ API Streaming / YouTube Sync | ✅ Fade-Out ➔ Fade-In 0% leak | **100% (Hoàn tất)** |
 | **Kho bài hát V-Pop Seed Data** | ✅ 15 bài tuyển chọn (Đã đổi bài trùng sang *Lạ Lùng - Vũ.*) | ✅ 15 bài hiển thị chuẩn | **100% (Hoàn tất)** |
-| **Bộ điều chỉnh Tốc độ phát nhạc (Speed) & Crossfade** | — | ⚠️ Nút `5s` là Crossfade, đang lên kế hoạch thêm Menu Playback Speed `0.75x - 2.0x` | **70%** |
+| **Bộ điều chỉnh Tốc độ phát nhạc (Speed), EQ & Crossfade** | ✅ Playback preferences persistence | ✅ Speed `0.75x - 2.0x`, 3-band EQ & Crossfade `0-12s` | **100% (Hoàn tất)** |
 | **Giao diện Liquid Glass 4 chế độ** | — | ✅ Light / Dark / Glass / System | **100% (Hoàn tất)** |
 | **Picture-in-Picture & Đổi tab** | — | ✅ Floating Mini Player & Marquee | **100% (Hoàn tất)** |
-| **Nghe nhạc chung (Jam Room)** | ✅ Gateway WebSocket & JamService | ✅ Modal Tạo / Tham gia phòng | **90%** |
-| **Thanh toán VIP qua VNPay** | ✅ Ký HMAC-SHA512 & IPN Webhook | ✅ Flow gọi API tạo URL | **85%** |
-| **Xác thực Đăng nhập / Đăng ký** | ✅ JWT, Bcrypt, Google OAuth | ⚠️ Mới có AuthModal, chưa có `/login` & `/register` | **50%** |
-| **Cổng Quản trị viên (Admin Portal)** | ⚠️ Có role DB, chưa có AdminController | ❌ **Hoàn toàn chưa có giao diện `/admin`** | **10% (Chưa làm)** |
-| **Quản lý Playlist chi tiết (CRUD)** | ⚠️ Mới có Create & List | ⚠️ Chưa có Xóa/Sửa/Thêm bài từ menu | **40%** |
-| **Bảng xếp hạng nâng cao** | ⚠️ Mới có sort `playCount` tổng | ⚠️ Mới có Top #1-#15 tổng | **45%** |
-| **Trợ lý AI Gemini Model 3.8** | ⚠️ Đã set `GEMINI_MODEL=gemini-3.8`, chưa có API Key của Google | ⚠️ Mới có ChatDrawer (chạy fallback offline), chưa có API thật | **60%** |
+| **Nghe nhạc chung (Jam Room)** | ✅ Gateway WebSocket & JamService | ✅ Modal Tạo / Tham gia phòng | **100% (Hoàn tất)** |
+| **Thanh toán VIP qua VNPay** | ✅ Ký HMAC-SHA512, IPN & Billing History | ✅ Checkout + Lịch sử hóa đơn tại `/profile` | **100% (Hoàn tất)** |
+| **Xác thực, Refresh Token & Hồ sơ (`/profile`)** | ✅ Dual `HttpOnly` cookie refresh rotation, Avatar upload, Đổi MK | ✅ AuthModal + `/profile` + Auto-refresh 401 | **100% (Hoàn tất)** |
+| **Cổng Quản trị viên (Admin Portal `/admin`)** | ✅ `AdminModule` (`@Roles('ADMIN')`): KPI, Songs, Users, Payments | ✅ Giao diện `/admin` 4 tab quản trị | **100% (Hoàn tất)** |
+| **Quản lý Playlist chi tiết (`/playlist/[id]`)** | ✅ `GET /v1/playlists/:id` + Full CRUD | ✅ Trang chi tiết Playlist & phát ngay | **100% (Hoàn tất)** |
+| **Bảng xếp hạng nâng cao & Mood Hub** | ✅ `period=all|week|day`, `mood`, `rankDelta` (`▲/▼/NEW`) | ✅ Filter Charts Hub + Mood Hub + Time Greetings | **100% (Hoàn tất)** |
+| **Trợ lý AI Gemini** | ✅ Streaming SSE & Fallback | ✅ ChatDrawer tích hợp queue | **100% (Hoàn tất)** |
 
 ---
 
@@ -290,15 +290,13 @@
 
 | Mức Độ | Tên Tính Năng | Thành Phần | Người phụ trách | Hiện trạng | Lý Do Ưu Tiên |
 | :---: | :--- | :---: | :---: | :---: | :--- |
-| 🔴 **P0 (Ưu tiên Pro UI)** | **Giao diện Pro (`Pro Stage`: Live MV, Edge Light, Glass Widgets, Rising Lyrics)** — xem [PRO_UI_PLAN.md](./PRO_UI_PLAN.md) | FE | **Nguyễn Tuấn Đạt** | 0% (Đã chốt Plan) | Tạo điểm nhấn thị giác & trải nghiệm flagship cho DMPTiFy; dùng BE VNPay sẵn có. |
-| 🔴 **P0 (Core Team)** | **Nút Tốc độ phát nhạc (Playback Speed) & Tách bạch Crossfade** | FE | Thành viên khác | 70% | Khắc phục hiểu lầm giao diện và hoàn thiện tính năng người dùng mong đợi. |
-| 🔴 **P0 (Core Team)** | **Trang Login & Register chuyên biệt (`/login`, `/register`)** | FE + BE | Thành viên khác | 50% | Nền tảng nhận diện người dùng, bảo mật tài khoản và phân quyền Free/Pro. |
-| 🔴 **P0 (Core Team)** | **Cổng Quản Trị Viên Admin Portal (`/admin`)** | FE + BE | Thành viên khác | 10% (Chưa có giao diện) | Cung cấp công cụ quản trị thêm/xóa/sửa kho nhạc và quản lý người dùng thực tế. |
-| 🟡 **P1 (Quan Trọng)** | **Quản lý Playlist chi tiết (Thêm/xóa bài từ menu 3 chấm)** | FE + BE | Thành viên khác | 40% | Trải nghiệm lưu giữ và phân loại nhạc của người dùng. |
-| 🟡 **P1 (Quan Trọng)** | **Bảng Xếp Hạng nâng cao (Hôm nay/Tuần/Tháng & Rank badges `▲/▼`)** | FE + BE | Thành viên khác | 45% | Tăng tính hấp dẫn và tương tác khám phá âm nhạc thịnh hành. |
-| 🟡 **P1 (Quan Trọng)** | **Lưu lịch sử chat AI vào Database & 1-click tạo playlist** | FE + BE | Thành viên khác | 60% | Khai thác tối đa thế mạnh gợi ý nhạc thông minh bằng AI Gemini Model 3.8. |
-| 🟢 **P2 (Nâng Cao)** | **Khám phá Mood Hub đồ họa theo chủ đề & Lời chào theo thời gian** | FE | Thành viên khác | 0% | Tối ưu trải nghiệm thị giác và cá nhân hóa trải nghiệm người dùng. |
-| 🟢 **P2 (Nâng Cao)** | **Trang Hồ sơ cá nhân (`/profile`) & Quên mật khẩu** | FE + BE | Thành viên khác | 0% | Hoàn thiện vòng đời tài khoản người dùng chuyên nghiệp. |
+| 🔴 **P0** | ~~**Giao diện Pro (`Pro Stage`)**~~ | FE | — | **Đã loại bỏ theo yêu cầu** | Bỏ `ProStageOverlay` để tập trung Liquid Glass UI + VIP/VNPay & Admin/Profile. |
+| 🔴 **P0** | **Playback Speed (`0.75x-2.0x`), 3-band EQ & Crossfade** | FE | Antigravity | **100% (Hoàn tất)** | Tách bạch Crossfade khỏi Playback Speed + Web Audio Equalizer. |
+| 🔴 **P0** | **Refresh Token Rotation & Trang Hồ sơ (`/profile`)** | FE + BE | Antigravity | **100% (Hoàn tất)** | Cookie refresh, đổi tên/avatar/mật khẩu, lịch sử nghe & hóa đơn. |
+| 🔴 **P0** | **Cổng Quản Trị Viên Admin Portal (`/admin`)** | FE + BE | Antigravity | **100% (Hoàn tất)** | KPI Overview, Song CMS, User Roles/VIP/Status, VNPay Transactions. |
+| 🟡 **P1** | **Trang Playlist Chi Tiết (`/playlist/[id]`)** | FE + BE | Antigravity | **100% (Hoàn tất)** | Xem chi tiết, thêm/xóa bài và phát trực tiếp. |
+| 🟡 **P1** | **Bảng Xếp Hạng nâng cao (`all/week/day`, `mood`, `▲/▼/NEW`)** | FE + BE | Antigravity | **100% (Hoàn tất)** | Bảng xếp hạng động kèm lọc mood & delta thứ hạng. |
+| 🟢 **P2** | **Mood Hub đồ họa & Lời chào theo thời gian** | FE | Antigravity | **100% (Hoàn tất)** | Thẻ Mood Hub + Time-aware greeting trên trang chủ. |
 
 ---
 

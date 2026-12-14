@@ -8,6 +8,7 @@ import { SecurityHeadersInterceptor } from './common/interceptors/security-heade
 import { SanitizePayloadPipe } from './common/pipes/sanitize-payload.pipe.js';
 import { AppConfigModule } from './config/env.config.js';
 import { DatabaseModule } from './database/database.module.js';
+import { AdminModule } from './modules/admin/admin.module.js';
 import { AiMoodModule } from './modules/ai-mood/ai-mood.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard.js';
@@ -28,6 +29,7 @@ import { YouTubeModule } from './modules/youtube/youtube.module.js';
     YouTubeModule,
     AuthModule,
     UsersModule,
+    AdminModule,
     CatalogModule,
     AiMoodModule,
     BillingModule,

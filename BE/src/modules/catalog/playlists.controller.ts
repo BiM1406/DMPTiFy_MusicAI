@@ -22,6 +22,13 @@ export class PlaylistsController {
     return ok(playlists);
   }
 
+  @Public()
+  @Get(':id')
+  async getPlaylistById(@Param('id') id: string, @CurrentUser() user?: AuthenticatedUser) {
+    const playlist = await this.catalogService.getPlaylistById(id, user?.id);
+    return ok(playlist);
+  }
+
   @Post()
   async createPlaylist(
     @Body() body: CreatePlaylistInput,

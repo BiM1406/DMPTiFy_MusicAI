@@ -49,7 +49,12 @@ export class PersistentJamService {
   }
 
   async get(code: string, userId: string) {
-    const db = await this.database.requirePrisma();
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      const room = this.actions.getRoom(code);
+      if (!room || !room.members.some((m) => m.id === userId)) throw new NotFoundException('Jam room not available');
+      return room;
+    }
     return this.toRoom(await this.active(code, db, userId), db);
   }
 
@@ -62,7 +67,10 @@ export class PersistentJamService {
 
   async create(user: AuthenticatedUser, songId?: unknown) {
     const song = songId ? await this.song(songId) : null;
-    const db = await this.database.requirePrisma();
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      return this.actions.createRoom(user.fullName, user.id, song ?? null);
+    }
     const now = Date.now();
     const row = await db.jamRoom.create({ data: {
       code: 'DMPT-' + randomBytes(5).toString('hex').toUpperCase(), hostId: user.id,
@@ -74,6 +82,14 @@ export class PersistentJamService {
   }
 
   async join(code: string, userId: string) {
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      const u = await this.database.findUserById(userId);
+      const room = this.actions.joinRoom(code, u?.fullName ?? 'Thính giả', userId);
+      if (!room) throw new NotFoundException('Jam room not available');
+      this.changes.next(room.code);
+      return room;
+    }
     return this.mutate(code, async (tx, room) => {
       if (room.members.some(member => member.userId === userId)) return;
       if (room.members.length >= 30) throw new ConflictException('Room is full');
@@ -82,6 +98,13 @@ export class PersistentJamService {
   }
 
   async leave(code: string, userId: string) {
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      const room = this.actions.leaveRoom(code, userId);
+      if (!room) throw new NotFoundException('Jam room not available');
+      this.changes.next(room.code);
+      return null;
+    }
     await this.mutate(code, async (tx, room) => {
       await tx.jamRoomMember.deleteMany({ where: { roomId: room.id, userId } });
       if (room.hostId === userId) await tx.jamRoom.update({ where: { id: room.id }, data: { closedAt: new Date() } });
@@ -100,6 +123,18 @@ export class PersistentJamService {
       throw new BadRequestException('Invalid reaction');
     }
     const track = input.type === 'TRACK_CHANGE' || input.type === 'QUEUE_ADD' ? await this.song(input.song?.id) : undefined;
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      const existing = this.actions.getRoom(code);
+      if (!existing || !existing.members.some((m) => m.id === user.id)) throw new NotFoundException('Jam room not available');
+      if (existing.hostId !== user.id && input.type !== 'QUEUE_ADD' && input.type !== 'REACTION') {
+        throw new ForbiddenException('Only the host can control playback');
+      }
+      const updated = this.actions.handleAction(code, { ...input, song: track, senderName: user.fullName }, user.id);
+      if (!updated) throw new NotFoundException('Jam room not available');
+      this.changes.next(updated.code);
+      return updated;
+    }
     return this.mutate(code, async (tx, row) => {
       if (row.hostId !== user.id && input.type !== 'QUEUE_ADD' && input.type !== 'REACTION') {
         throw new ForbiddenException('Only the host can control playback');
@@ -141,6 +176,10 @@ export class PersistentJamService {
 
   async stream(code: string, userId: string) {
     await this.get(code, userId);
+    const db = await this.database.getPrismaOptional();
+    if (!db) {
+      return this.actions.getRoomStream(code);
+    }
     return merge(timer(0, 15_000), this.changes.pipe(filter(value => value === code.toUpperCase()))).pipe(
       switchMap(() => from(this.get(code, userId)).pipe(catchError(() => of(null)))),
       distinctUntilChanged((previous, next) => previous?.revision === next?.revision),

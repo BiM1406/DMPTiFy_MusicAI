@@ -25,6 +25,7 @@ export interface GoogleLoginInput {
 
 export interface AuthResponse {
   accessToken: string;
+  refreshToken: string;
   user: AuthenticatedUser;
 }
 
@@ -67,8 +68,10 @@ export class AuthService {
       throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tài khoản đang bị tạm khóa.' });
     }
     const user = toAuthenticatedUser(userRecord);
-    const accessToken = this.jwtService.sign(user, input.rememberMe === false ? 3600 : undefined, userRecord.sessionVersion);
-    return { accessToken, user };
+    const sv = userRecord.sessionVersion ?? 0;
+    const accessToken = this.jwtService.sign(user, input.rememberMe === false ? 3600 : undefined, sv);
+    const refreshToken = this.jwtService.signRefresh(user, sv);
+    return { accessToken, refreshToken, user };
   }
 
   async googleLogin(input: GoogleLoginInput): Promise<AuthResponse> {
@@ -108,8 +111,32 @@ export class AuthService {
       throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tài khoản đang bị tạm khóa.' });
     }
     const user = toAuthenticatedUser(userRecord);
-    const accessToken = this.jwtService.sign(user, undefined, userRecord.sessionVersion);
-    return { accessToken, user };
+    const sv = userRecord.sessionVersion ?? 0;
+    const accessToken = this.jwtService.sign(user, undefined, sv);
+    const refreshToken = this.jwtService.signRefresh(user, sv);
+    return { accessToken, refreshToken, user };
+  }
+
+  async refreshSession(rawToken: string): Promise<AuthResponse> {
+    if (!rawToken || typeof rawToken !== 'string') {
+      throw new UnauthorizedException('Refresh token is required');
+    }
+    const claims = this.jwtService.verifyRefresh(rawToken.trim());
+    const latestUser = await this.database.findUserById(claims.sub);
+    if (!latestUser) {
+      throw new UnauthorizedException('User account no longer exists');
+    }
+    if (latestUser.status === 'SUSPENDED') {
+      throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tài khoản đang bị tạm khóa.' });
+    }
+    const currentSv = latestUser.sessionVersion ?? 0;
+    if ((claims.sv ?? 0) !== currentSv) {
+      throw new UnauthorizedException('Refresh session has been revoked');
+    }
+    const user = toAuthenticatedUser(latestUser);
+    const accessToken = this.jwtService.sign(user, undefined, currentSv);
+    const refreshToken = this.jwtService.signRefresh(user, currentSv);
+    return { accessToken, refreshToken, user };
   }
 
   async getProfile(userId: string): Promise<AuthenticatedUser> {
