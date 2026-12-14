@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
-import { DEMO_USER_ID } from '../../common/types/domain.types.js';
+import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { AppConfigService } from '../../config/env.config.js';
 import { DatabaseService } from '../../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -32,9 +31,6 @@ export interface VnpayReturnResult {
 }
 
 const DEFAULT_VIP_PRICE_VND = 49000;
-const DEFAULT_VNPAY_URL = 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html';
-const DEFAULT_VNPAY_TMN_CODE = 'DMPTIFY_SANDBOX';
-const DEFAULT_VNPAY_HASH_SECRET = 'DMPTIFY_SANDBOX_HASH_SECRET_DEV';
 
 function formatVnpayDate(date: Date): string {
   const vnTime = new Date(date.getTime() + 7 * 60 * 60 * 1000);
@@ -59,17 +55,19 @@ export class BillingService {
   ) {}
 
   async createPaymentUrl(
-    dto: CreateVnpayUrlDto = {},
-    userId: string = DEMO_USER_ID,
+    dto: CreateVnpayUrlDto | undefined,
+    userId: string,
     clientIp = '127.0.0.1',
   ): Promise<CreateVnpayUrlResult> {
-    const rawAmount = dto?.amountVnd ?? DEFAULT_VIP_PRICE_VND;
-    if (typeof rawAmount !== 'number' || !Number.isFinite(rawAmount) || rawAmount <= 0) {
-      throw new BadRequestException('amountVnd must be a positive number');
+    const merchant = this.merchant();
+    if (!merchant) throw new ServiceUnavailableException('VNPay is not configured');
+    if ((dto?.orderInfo !== undefined && (typeof dto.orderInfo !== 'string' || dto.orderInfo.length > 200)) ||
+        (dto?.bankCode !== undefined && (typeof dto.bankCode !== 'string' || !/^[A-Za-z0-9]{1,24}$/.test(dto.bankCode)))) {
+      throw new BadRequestException('Invalid payment details');
     }
-    const amountVnd = Math.round(rawAmount);
-    if (amountVnd <= 0) {
-      throw new BadRequestException('amountVnd must be greater than 0');
+    const amountVnd = DEFAULT_VIP_PRICE_VND;
+    if (dto?.amountVnd !== undefined && dto.amountVnd !== amountVnd) {
+      throw new BadRequestException('Amount does not match the VIP plan price');
     }
 
     const txnRef = `DMP${Date.now()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -79,21 +77,9 @@ export class BillingService {
       amountVnd,
     });
 
-    const configuredTmn = this.config.vnpayTmnCode?.trim() ?? '';
-    const configuredSecret = this.config.vnpayHashSecret?.trim() ?? '';
-    const isDefaultSandbox =
-      !configuredTmn ||
-      !configuredSecret ||
-      (configuredTmn === 'DMPTIFY1' &&
-        configuredSecret === 'DMPTIFY_SANDBOX_HASH_SECRET_2026');
-    const provider: 'vnpay' | 'sandbox' = isDefaultSandbox ? 'sandbox' : 'vnpay';
-
-    const tmnCode = configuredTmn || DEFAULT_VNPAY_TMN_CODE;
-    const hashSecret = configuredSecret || DEFAULT_VNPAY_HASH_SECRET;
-    const baseUrl = this.config.vnpayUrl?.trim() || DEFAULT_VNPAY_URL;
-    const returnUrl =
-      this.config.vnpayReturnUrl?.trim() ||
-      `http://localhost:${this.config.port || 3001}/api/v1/payments/vnpay/return`;
+    const { tmnCode, hashSecret } = merchant;
+    const baseUrl = this.config.vnpayUrl;
+    const returnUrl = this.config.vnpayReturnUrl;
 
     const params: Record<string, string | number> = {
       vnp_Version: '2.1.0',
@@ -120,13 +106,14 @@ export class BillingService {
       paymentUrl,
       txnRef,
       amountVnd,
-      provider,
+      provider: 'vnpay',
     };
   }
 
   async handleIpn(query: Record<string, unknown>): Promise<VnpayIpnResponse> {
-    const hashSecret = this.getHashSecret();
-    if (!this.vnpaySigner.verifySignature(query, hashSecret)) {
+    const merchant = this.merchant();
+    if (!merchant) throw new ServiceUnavailableException('VNPay is not configured');
+    if (query.vnp_TmnCode !== merchant.tmnCode || !this.vnpaySigner.verifySignature(query, merchant.hashSecret)) {
       return { RspCode: '97', Message: 'Invalid Checksum' };
     }
 
@@ -140,8 +127,8 @@ export class BillingService {
       return { RspCode: '01', Message: 'Order not Found' };
     }
 
-    const vnpAmount = Number(query.vnp_Amount);
-    if (!Number.isFinite(vnpAmount) || vnpAmount !== txn.amountVnd * 100) {
+    if (typeof query.vnp_Amount !== 'string' || !/^\d+$/.test(query.vnp_Amount) ||
+        Number(query.vnp_Amount) !== txn.amountVnd * 100) {
       return { RspCode: '04', Message: 'Invalid Amount' };
     }
 
@@ -150,7 +137,11 @@ export class BillingService {
     }
 
     const responseCode = typeof query.vnp_ResponseCode === 'string' ? query.vnp_ResponseCode : '';
-    const isSuccess = responseCode === '00';
+    const transactionStatus = query.vnp_TransactionStatus;
+    if (!/^\d{2}$/.test(responseCode) || typeof transactionStatus !== 'string' || !/^\d{2}$/.test(transactionStatus)) {
+      return { RspCode: '99', Message: 'Invalid payment status' };
+    }
+    const isSuccess = responseCode === '00' && transactionStatus === '00';
     const paidStatus = isSuccess ? 'PAID' : 'FAILED';
     const vnpTransactionNo =
       typeof query.vnp_TransactionNo === 'string' ? query.vnp_TransactionNo : '';
@@ -194,7 +185,9 @@ export class BillingService {
   }
 
   handleReturn(query: Record<string, unknown>): VnpayReturnResult {
-    const verified = this.vnpaySigner.verifySignature(query, this.getHashSecret());
+    const merchant = this.merchant();
+    const verified = !!merchant && query.vnp_TmnCode === merchant.tmnCode &&
+      this.vnpaySigner.verifySignature(query, merchant.hashSecret);
     const code = typeof query.vnp_ResponseCode === 'string' ? query.vnp_ResponseCode : '';
     const txnRef = typeof query.vnp_TxnRef === 'string' ? query.vnp_TxnRef : '';
     return {
@@ -204,7 +197,15 @@ export class BillingService {
     };
   }
 
-  private getHashSecret(): string {
-    return this.config.vnpayHashSecret?.trim() || DEFAULT_VNPAY_HASH_SECRET;
+  private merchant() {
+    const tmnCode = this.config.vnpayTmnCode?.trim();
+    const hashSecret = this.config.vnpayHashSecret?.trim();
+    if (!this.config.vnpayUrl || !this.config.vnpayReturnUrl || !tmnCode || !hashSecret || /^(dmptify|replace|your|example|change|placeholder)/i.test(hashSecret) ||
+        /^DMPTIFY(?:1|_SANDBOX)$/i.test(tmnCode)) return null;
+    if (this.config.nodeEnv === 'production') {
+      const urls = [this.config.vnpayUrl, this.config.vnpayReturnUrl].map(value => new URL(value));
+      if (urls.some(url => url.protocol !== 'https:' || url.hostname === 'sandbox.vnpayment.vn')) return null;
+    }
+    return { tmnCode, hashSecret };
   }
 }

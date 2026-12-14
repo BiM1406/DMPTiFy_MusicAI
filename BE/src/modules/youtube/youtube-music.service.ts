@@ -2,7 +2,6 @@ import {
   Inject,
   Injectable,
   Logger,
-  type OnApplicationBootstrap,
 } from '@nestjs/common';
 import type { MoodType, SongDto } from '../../common/types/domain.types.js';
 import { AppConfigService } from '../../config/env.config.js';
@@ -455,7 +454,7 @@ export function inferMoodProfile(
 }
 
 @Injectable()
-export class YouTubeMusicService implements OnApplicationBootstrap {
+export class YouTubeMusicService {
   private readonly logger = new Logger(YouTubeMusicService.name);
   private readonly searchCache = new Map<string, SearchCacheEntry>();
 
@@ -464,13 +463,6 @@ export class YouTubeMusicService implements OnApplicationBootstrap {
     @Inject(DatabaseService) private readonly database: DatabaseService,
     @Inject(ItunesCoverService) private readonly itunesCover: ItunesCoverService,
   ) {}
-
-  onApplicationBootstrap(): void {
-    const apiKey = this.config.youtubeApiKey?.trim() ?? '';
-    if (this.config.nodeEnv !== 'test' && apiKey.length > 0) {
-      void this.hydrateShowcaseSongs();
-    }
-  }
 
   async searchAndCacheTracks(
     query: string,

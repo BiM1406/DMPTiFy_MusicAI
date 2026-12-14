@@ -35,6 +35,7 @@ export interface YouTubePlayerInstance {
   stopVideo(): void;
   seekTo(seconds: number, allowSeekAhead?: boolean): void;
   setVolume(volume: number): void;
+  setPlaybackRate?: (suggestedRate: number) => void;
   mute(): void;
   unMute(): void;
   isMuted(): boolean;

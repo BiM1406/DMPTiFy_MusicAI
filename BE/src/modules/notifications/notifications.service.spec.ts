@@ -9,6 +9,7 @@ describe('NotificationsService', () => {
 
   const createService = async (overrides: Partial<AppConfigService> = {}) => {
     const mockConfig = {
+      nodeEnv: 'test',
       resendApiKey: '',
       resendFromEmail: 'DMPTiFy <no-reply@dmptify.local>',
       ...overrides,
@@ -26,6 +27,18 @@ describe('NotificationsService', () => {
 
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('reports missing production credentials without recording a delivery', async () => {
+    const service = await createService({ nodeEnv: 'production' });
+    await expect(service.sendVipInvoiceEmail({
+      toEmail: 'listener@example.test',
+      fullName: 'Listener',
+      txnRef: 'test-reference',
+      amountVnd: 49000,
+      vipExpiresAt: new Date(),
+    })).rejects.toThrow('Email delivery is not configured');
+    expect(service.getSentEmails()).toHaveLength(0);
   });
 
   afterEach(() => {

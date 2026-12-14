@@ -1,0 +1,15 @@
+.anchored-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--text-primary);
+  z-index: var(--z-popover, 8);
+}
+.anchored-popover[data-glass="dropdown"] {
+  background-color: var(--glass-solid);
+}

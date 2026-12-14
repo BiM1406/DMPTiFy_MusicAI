@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AppConfigModule,
   AppConfigService,
@@ -9,15 +9,15 @@ import {
 
 describe('env.config & AppConfigService', () => {
   it('loads expected defaults when no overrides are given', () => {
-    const env = loadAndValidateEnv({});
+    const env = loadAndValidateEnv({ DATABASE_URL: 'mysql://localhost/dmptify', JWT_SECRET: 'test-config-secret' });
 
     expect(env.port).toBe(3001);
     expect(env.nodeEnv).toBe('development');
     expect(env.frontendUrl).toBe('http://localhost:3000');
-    expect(env.databaseUrl).toBe('mysql://root:root@localhost:3306/dmptify_db');
-    expect(env.dbMode).toBe('auto');
+    expect(env.databaseUrl).toBe('mysql://localhost/dmptify');
+    expect(env.dbMode).toBe('mysql');
     expect(env.jwtExpiresInSeconds).toBe(86400);
-    expect(env.geminiModel).toBe('gemini-2.5-flash');
+    expect(env.geminiModel).toBe('');
     expect(env.googleClientId).toBe('');
     expect(env.geminiApiKey).toBe('');
     expect(env.youtubeApiKey).toBe('');
@@ -66,10 +66,10 @@ describe('env.config & AppConfigService', () => {
       loadAndValidateEnv({ FRONTEND_URL: 'ftp://localhost:3000' }),
     ).toThrow(/FRONTEND_URL/i);
     expect(() =>
-      loadAndValidateEnv({ DATABASE_URL: 'postgresql://localhost:5432/db' }),
+      loadAndValidateEnv({ NODE_ENV: 'test', DATABASE_URL: 'postgresql://localhost:5432/db' }),
     ).toThrow(/DATABASE_URL/i);
     expect(() =>
-      loadAndValidateEnv({ JWT_EXPIRES_IN_SECONDS: '0' }),
+      loadAndValidateEnv({ NODE_ENV: 'test', JWT_EXPIRES_IN_SECONDS: '0' }),
     ).toThrow(/JWT_EXPIRES_IN_SECONDS/i);
     expect(() => loadAndValidateEnv({ JWT_SECRET: 'short' })).toThrow(
       /JWT_SECRET/i,
@@ -79,16 +79,37 @@ describe('env.config & AppConfigService', () => {
     );
   });
 
-  it('wires AppConfigModule and AppConfigService through NestJS DI', async () => {
-    const moduleRef = await Test.createTestingModule({
-      imports: [AppConfigModule],
-    }).compile();
+  it('requires a MySQL URL in development and restricts memory mode to tests', () => {
+    expect(() => loadAndValidateEnv({ JWT_SECRET: 'test-config-secret' })).toThrow(/DATABASE_URL/);
+    expect(() => loadAndValidateEnv({ DB_MODE: 'memory' })).toThrow(/DB_MODE/);
+  });
 
-    const config = moduleRef.get(AppConfigService);
-    expect(config).toBeInstanceOf(AppConfigService);
-    expect(config.port).toBe(3001);
-    expect(config.geminiModel).toBe('gemini-3.8');
-    expect(typeof config.youtubeApiKey).toBe('string');
-    await moduleRef.close();
+  it('disables optional SMTP and OTP on invalid settings', () => {
+    const config = loadAndValidateEnv({
+      NODE_ENV: 'test', SMTP_USER: 'test@example.test', SMTP_PASS: 'test-pass',
+      SMTP_SECURE: 'yes', OTP_SECRET: 'a'.repeat(32), OTP_MAX_ATTEMPTS: '50',
+    });
+    expect(config.smtp.enabled).toBe(false);
+    expect(config.otp).toBeUndefined();
+    expect(config.vnpayHashSecret).toBe('');
+  });
+
+  it('wires AppConfigModule and AppConfigService through NestJS DI', async () => {
+    vi.stubEnv('PORT', '3001');
+    vi.stubEnv('GEMINI_MODEL', 'gemini-2.5-flash');
+    try {
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule],
+      }).compile();
+
+      const config = moduleRef.get(AppConfigService);
+      expect(config).toBeInstanceOf(AppConfigService);
+      expect(config.port).toBe(3001);
+      expect(config.geminiModel).toBe('gemini-2.5-flash');
+      expect(typeof config.youtubeApiKey).toBe('string');
+      await moduleRef.close();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

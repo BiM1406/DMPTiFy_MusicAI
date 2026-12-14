@@ -6,7 +6,7 @@ import { AppConfigService } from '../config/env.config.js';
 import { DatabaseModule } from './database.module.js';
 import { DatabaseService } from './database.service.js';
 
-describe('DatabaseService (3NF In-Memory & Auto Fallback)', () => {
+describe('DatabaseService (explicit memory and MySQL readiness)', () => {
   let db: DatabaseService;
 
   beforeEach(async () => {
@@ -33,7 +33,7 @@ describe('DatabaseService (3NF In-Memory & Auto Fallback)', () => {
     }
   });
 
-  it('reports in-memory fallback health in memory mode and auto-falls back when MySQL is unreachable', async () => {
+  it('reports explicit memory mode and keeps MySQL unavailable instead of falling back', async () => {
     const health = await db.getHealth();
     expect(health).toEqual({
       driver: 'mysql',
@@ -49,7 +49,8 @@ describe('DatabaseService (3NF In-Memory & Auto Fallback)', () => {
     );
     await autoDb.onModuleInit();
     const autoHealth = await autoDb.getHealth();
-    expect(autoHealth.mode).toBe('in-memory-fallback');
+    expect(autoHealth.mode).toBe('prisma-mysql');
+    expect(autoHealth.connected).toBe(false);
     expect(autoHealth.driver).toBe('mysql');
     await autoDb.onModuleDestroy();
   });
@@ -155,10 +156,11 @@ describe('DatabaseService (3NF In-Memory & Auto Fallback)', () => {
       'song-3',
       'song-2',
       'song-3',
-    ]);
+    ], DEMO_USER_ID);
+    expect(await db.updatePlaylistSongs(createdPlaylist.id, [], 'other-user')).toBeNull();
     expect(updated?.songIds).toEqual(['song-3', 'song-2']);
     expect(updated?.songsCount).toBe(2);
-    expect(await db.updatePlaylistSongs('missing-pl', ['song-1'])).toBeNull();
+    expect(await db.updatePlaylistSongs('missing-pl', ['song-1'], DEMO_USER_ID)).toBeNull();
 
     const chat = await db.createAiChatLog({
       userId: DEMO_USER_ID,
@@ -275,8 +277,8 @@ describe('DatabaseService (3NF In-Memory & Auto Fallback)', () => {
 
     expect(await devDb.updateSongMedia('nonexistent-id', { duration: 100 })).toBeNull();
 
-    await devDb.resetForTesting();
-    expect(await devDb.listSongs()).toHaveLength(5);
+    await expect(devDb.resetForTesting()).rejects.toThrow(/test mode/);
+    expect(await devDb.listSongs()).toHaveLength(16);
     await devDb.onModuleDestroy();
   });
 });

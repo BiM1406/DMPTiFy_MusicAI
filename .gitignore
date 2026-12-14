@@ -22,11 +22,16 @@ next-env.d.ts
 
 # Environment
 .env
-.env.local
-.env.*.local
-**/.env
-**/.env.local
-**/.env.*.local
+.env.*
+!/.env.example
+/.mysql-dev/
+BE/.uploads/
+*.sql.bak
+*.sql.gz
+*.dump
+*.pem
+*.key
+credentials.json
 
 # Logs
 *.log

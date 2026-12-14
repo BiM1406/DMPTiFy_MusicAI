@@ -4,6 +4,8 @@ export type PlanTier = 'FREE' | 'VIP';
 export type PaymentStatus = 'PENDING' | 'PAID' | 'FAILED';
 
 export const DEMO_USER_ID = 'user-dat-01';
+export const DEMO_VIP_USER_ID = 'user-vip-01';
+export const DEMO_ADMIN_USER_ID = 'user-admin-01';
 
 export interface LyricLineDto {
   time: number;
@@ -11,6 +13,8 @@ export interface LyricLineDto {
 }
 
 export interface UserRecord {
+  status?: 'ACTIVE' | 'SUSPENDED';
+  sessionVersion?: number;
   id: string;
   email: string;
   passwordHash: string | null;
@@ -62,6 +66,7 @@ export interface PlaylistDto {
   mood?: MoodType;
   isAiGenerated: boolean;
   isPublic: boolean;
+  revision?: number;
 }
 
 export interface AiChatLogRecord {

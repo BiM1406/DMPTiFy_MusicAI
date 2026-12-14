@@ -1,123 +1,79 @@
 'use client';
 
-import React from 'react';
+import type { ChangeEventHandler, CSSProperties, ReactNode } from 'react';
+import { Heart, ListMusic, Music2, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
-import { Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, X } from 'lucide-react';
 import { CoverImage } from '../common/CoverImage';
+import { Popover } from '../common/Popover';
+import { PlaybackModeButton } from './PlaybackModeButton';
 
-interface FloatingMiniPipProps {
-  onClose?: () => void;
-  isStandalonePip?: boolean;
+export function formatPlayerTime(seconds: number) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 }
 
-export const FloatingMiniPip: React.FC<FloatingMiniPipProps> = ({ onClose, isStandalonePip = false }) => {
-  const currentSong = useAudioStore((s) => s.currentSong);
-  const isPlaying = useAudioStore((s) => s.isPlaying);
-  const currentTime = useAudioStore((s) => s.currentTime);
-  const duration = useAudioStore((s) => s.duration);
-  const togglePlay = useAudioStore((s) => s.togglePlay);
-  const nextSong = useAudioStore((s) => s.nextSong);
-  const prevSong = useAudioStore((s) => s.prevSong);
-  const isMuted = useAudioStore((s) => s.isMuted);
-  const toggleMute = useAudioStore((s) => s.toggleMute);
+function MiniButton({ label, onClick, children, pressed, className = '' }: {
+  label: string; onClick: () => void; children: ReactNode; pressed?: boolean; className?: string;
+}) {
+  return <button type="button" className={`mini-button ${className}`} aria-label={label} title={label} aria-pressed={pressed} onClick={onClick}>{children}</button>;
+}
 
-  if (!currentSong) return null;
-
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
-
-  const formatTime = (secs: number) => {
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
-
-  return (
-    <div
-      data-floating-pip
-      className={`flex flex-col gap-2 p-3 rounded-2xl bg-slate-900/95 text-white border border-white/10 shadow-2xl backdrop-blur-xl ${
-        isStandalonePip ? 'w-full h-full justify-between' : 'fixed bottom-24 right-4 z-40 w-80'
-      }`}
-    >
-      {/* Top Row: Cover, Info, Close */}
-      <div className="flex items-center gap-3 min-w-0">
-        <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-white/10 bg-slate-800">
-          <CoverImage
-            src={currentSong.coverUrl}
-            alt={currentSong.title}
-            sizes="48px"
-            className="w-full h-full object-cover"
-          />
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-xs font-semibold text-white truncate">{currentSong.title}</p>
-          <p className="text-[11px] text-slate-400 truncate">{currentSong.artist}</p>
-        </div>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng mini player"
-            className="flex h-7 w-7 items-center justify-center rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <X size={14} />
-          </button>
-        )}
-      </div>
-
-      {/* Progress Line */}
-      <div className="flex flex-col gap-1">
-        <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden">
-          <div
-            className="h-full bg-emerald-500 rounded-full transition-transform duration-150"
-            style={{ width: `${progressPercent}%` }}
-          />
-        </div>
-        <div className="flex justify-between text-[10px] text-slate-400 tabular-nums">
-          <span>{formatTime(currentTime)}</span>
-          <span>{formatTime(duration)}</span>
-        </div>
-      </div>
-
-      {/* Controls Row */}
-      <div className="flex items-center justify-between pt-1">
-        <button
-          type="button"
-          onClick={toggleMute}
-          aria-label={isMuted ? 'Bật âm' : 'Tắt âm'}
-          className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-        >
-          {isMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+function MiniQueue() {
+  const queue = useAudioStore(state => state.queue);
+  const currentId = useAudioStore(state => state.currentSong?.id);
+  const playSong = useAudioStore(state => state.playSong);
+  return <Popover label="Hàng đợi phát" trigger={<ListMusic size={18} />} className="mini-button" panelClassName="mini-queue" side="above">
+    {close => <><h3>Hàng đợi phát</h3>
+      {queue.length ? <ol>{queue.map((song, i) => <li key={song.id + '-' + i}>
+        <button type="button" aria-current={song.id === currentId ? 'true' : undefined} onClick={() => { playSong(song); close(); }}>
+          <strong>{song.title}</strong><small>{song.artist}</small>
         </button>
+      </li>)}</ol> : <p>Hàng đợi đang trống.</p>}
+    </>}
+  </Popover>;
+}
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={prevSong}
-            aria-label="Bài trước"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <SkipBack size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={isPlaying ? 'Tạm dừng' : 'Phát tiếp'}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500 text-slate-950 font-bold hover:bg-emerald-400 transition-colors shadow-md"
-          >
-            {isPlaying ? <Pause size={17} /> : <Play size={17} className="ml-0.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={nextSong}
-            aria-label="Bài kế tiếp"
-            className="flex h-8 w-8 items-center justify-center rounded-full text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-          >
-            <SkipForward size={16} />
-          </button>
-        </div>
-
-        <div className="w-8" />
+export function FloatingMiniPip({ onClose, onNext, onSeek, standalone }: {
+  onClose: () => void; onNext: () => void; onSeek: ChangeEventHandler<HTMLInputElement>; standalone: boolean;
+}) {
+  const song = useAudioStore(s => s.currentSong);
+  const playing = useAudioStore(s => s.isPlaying);
+  const time = useAudioStore(s => s.currentTime);
+  const duration = useAudioStore(s => s.duration);
+  const muted = useAudioStore(s => s.isMuted);
+  const volume = useAudioStore(s => s.volume);
+  const { togglePlay, prevSong, toggleLike, toggleMute, setVolume } = useAudioStore.getState();
+  if (!song) return null;
+  const max = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const percent = max ? Math.max(0, Math.min(100, 100 * time / max)) : 0;
+  return <aside className={standalone ? 'mini-window' : 'mini-floating'} aria-label="Trình phát thu nhỏ">
+    <div className="mini-surface" data-mini-player>
+      <header className="mini-heading">
+        <span><Music2 size={15} />{standalone ? 'DMPTiFy' : 'Trình phát trong tab'}</span>
+        <MiniButton label="Đóng trình phát thu nhỏ" onClick={onClose}><X size={16} /></MiniButton>
+      </header>
+      <div className="mini-track">
+        <div className="mini-cover"><CoverImage src={song.coverUrl} alt="" sizes="(max-height: 380px) 76px, 230px" iconSize={32} /></div>
+        <div className="mini-info"><h2 title={song.title}>{song.title}</h2><p title={song.artist}>{song.artist}</p></div>
+        <MiniButton className="mini-favorite" pressed={!!song.liked} label={song.liked ? 'Bỏ thích bài hát' : 'Thích bài hát'} onClick={() => toggleLike(song.id)}><Heart size={17} fill={song.liked ? 'currentColor' : 'none'} /></MiniButton>
+      </div>
+      <div className="mini-seek">
+        <span>{formatPlayerTime(time)}</span>
+        <input className="player-range" aria-label="Vị trí phát thu nhỏ" type="range" min={0} max={max} step={0.1} disabled={!max} value={Math.min(time,max)} onChange={onSeek} style={{ '--range-progress': percent + '%' } as CSSProperties} />
+        <span>{formatPlayerTime(max)}</span>
+      </div>
+      <div className="mini-transport">
+        <PlaybackModeButton kind="shuffle" className="mini-button" />
+        <MiniButton label="Bài trước" onClick={prevSong}><SkipBack size={19} /></MiniButton>
+        <MiniButton className="mini-play" label={playing ? 'Tạm dừng' : 'Phát nhạc'} onClick={togglePlay}>{playing ? <Pause size={20} /> : <Play size={20} />}</MiniButton>
+        <MiniButton label="Bài tiếp theo" onClick={onNext}><SkipForward size={19} /></MiniButton>
+        <PlaybackModeButton kind="repeat" className="mini-button" />
+      </div>
+      <div className="mini-secondary">
+        <MiniButton label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'} pressed={muted} onClick={toggleMute}>{muted || !volume ? <VolumeX size={16} /> : <Volume2 size={16} />}</MiniButton>
+        <input className="player-range" type="range" aria-label="Âm lượng thu nhỏ" min={0} max={1} step={0.01} value={muted ? 0 : volume} onChange={event => setVolume(Number(event.target.value))} style={{ '--range-progress': (muted ? 0 : volume * 100) + '%' } as CSSProperties} />
+        <MiniQueue />
       </div>
     </div>
-  );
-};
+  </aside>;
+}

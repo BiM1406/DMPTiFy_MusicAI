@@ -6,8 +6,11 @@ import type {
   UserRole,
 } from '../../common/types/domain.types.js';
 import { AppConfigService } from '../../config/env.config.js';
+import { REFRESH_TOKEN_TTL_SECONDS } from './session-cookie.js';
 
 export interface JwtClaims {
+  sv?: number;
+  tokenType?: 'access' | 'refresh';
   sub: string;
   email: string;
   fullName: string;
@@ -35,17 +38,28 @@ export class JwtTokenService {
       .digest('base64url');
   }
 
-  sign(user: SignableUser, expiresInSeconds?: number): string {
+  sign(
+    user: SignableUser,
+    expiresInSeconds?: number,
+    sessionVersion = 0,
+    tokenType: 'access' | 'refresh' = 'access',
+  ): string {
     const sub = 'id' in user && user.id ? user.id : (user as { sub?: string }).sub;
     if (!sub) {
       throw new Error('JWT subject (user.id or sub) is required');
     }
 
     const now = Math.floor(Date.now() / 1000);
-    const ttl = expiresInSeconds ?? this.config.jwtExpiresInSeconds ?? 86400;
+    const defaultTtl =
+      tokenType === 'refresh'
+        ? REFRESH_TOKEN_TTL_SECONDS
+        : (this.config.jwtExpiresInSeconds ?? 86400);
+    const ttl = expiresInSeconds ?? defaultTtl;
 
     const header = { alg: 'HS256', typ: 'JWT' };
     const payload: JwtClaims = {
+      sv: sessionVersion,
+      tokenType,
       sub,
       email: user.email,
       fullName: user.fullName,
@@ -65,7 +79,27 @@ export class JwtTokenService {
     return `${signingInput}.${signature}`;
   }
 
+  signRefresh(user: SignableUser, sessionVersion = 0, expiresInSeconds?: number): string {
+    return this.sign(user, expiresInSeconds ?? REFRESH_TOKEN_TTL_SECONDS, sessionVersion, 'refresh');
+  }
+
+  verifyRefresh(token: string): JwtClaims {
+    const claims = this.verifyRaw(token);
+    if (claims.tokenType !== 'refresh') {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+    return claims;
+  }
+
   verify(token: string): JwtClaims {
+    const claims = this.verifyRaw(token);
+    if (claims.tokenType === 'refresh') {
+      throw new UnauthorizedException('Refresh token cannot be used as access token');
+    }
+    return claims;
+  }
+
+  private verifyRaw(token: string): JwtClaims {
     if (typeof token !== 'string' || !token) {
       throw new UnauthorizedException('Missing authentication token');
     }

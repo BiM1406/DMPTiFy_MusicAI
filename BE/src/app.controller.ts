@@ -1,4 +1,4 @@
-import { Controller, Get, Inject } from '@nestjs/common';
+import { Controller, Get, Inject, ServiceUnavailableException } from '@nestjs/common';
 import { AppService } from './app.service.js';
 import { ok } from './common/api-response.js';
 import { Public } from './common/decorators/auth.decorators.js';
@@ -25,5 +25,19 @@ export class AppController {
       service: 'dmptify-be',
       database: await this.db.getHealth(),
     });
+  }
+
+  @Public()
+  @Get('v1/health/live')
+  getLiveness() {
+    return ok({ status: 'ok' });
+  }
+
+  @Public()
+  @Get('v1/health/ready')
+  async getReadiness() {
+    const database = await this.db.getHealth();
+    if (!database.connected) throw new ServiceUnavailableException('MySQL is not ready');
+    return ok({ status: 'ready' });
   }
 }
