@@ -22,6 +22,7 @@
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "prisma:validate": "prisma validate",
     "prisma:generate": "prisma generate",
+    "prisma:push": "prisma db push",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

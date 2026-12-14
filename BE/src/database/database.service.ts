@@ -395,7 +395,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         await this.withTimeout(client.$queryRaw`SELECT 1`, 1500);
         this.prisma = client;
         this.mode = 'prisma-mysql';
-        await this.ensureDevDemoUsers(client);
+        await this.ensureMysqlSeedData(client);
         return;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'MySQL unreachable';
@@ -412,10 +412,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     this.prisma = client;
     this.mode = 'prisma-mysql';
+    if (this.config.nodeEnv !== 'test') {
+      try {
+        await this.withTimeout(client.$queryRaw`SELECT 1`, 1500);
+        await this.ensureMysqlSeedData(client);
+      } catch (error) {
+        this.logger.warn(
+          `Skipped startup MySQL seed check: ${error instanceof Error ? error.message : 'MySQL unreachable'}`,
+        );
+      }
+    }
   }
 
-  private async ensureDevDemoUsers(client: PrismaClient): Promise<void> {
-    for (const seedUser of [INITIAL_ADMIN_USER, INITIAL_VIP_USER]) {
+  private async ensureMysqlSeedData(client: PrismaClient): Promise<void> {
+    for (const seedUser of [INITIAL_USER, INITIAL_VIP_USER, INITIAL_ADMIN_USER]) {
       try {
         await client.user.upsert({
           where: { email: seedUser.email },
@@ -437,6 +447,53 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           `Skipped seeding demo user ${seedUser.email}: ${error instanceof Error ? error.message : 'unknown error'}`,
         );
       }
+    }
+
+    try {
+      const existingSongs = await client.song.count({ where: visibleSongWhere });
+      if (existingSongs > 0) return;
+
+      for (const song of VPOP_SHOWCASE_SONGS) {
+        await client.song.upsert({
+          where: { id: song.id },
+          update: {},
+          create: {
+            id: song.id,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            duration: song.duration,
+            audioUrl: song.audioUrl,
+            coverUrl: song.coverUrl,
+            lyricsUrl: song.lyricsUrl,
+            mood: song.mood,
+            moodLabel: song.moodLabel,
+            bpm: song.bpm,
+            playCount: song.playCount,
+            isVipOnly: song.isVipOnly,
+            createdAt: song.createdAt,
+          },
+        });
+        const videoId = extractYoutubeVideoId(song.audioUrl);
+        if (videoId) {
+          await client.musicSource.upsert({
+            where: { provider_externalId: { provider: 'youtube', externalId: videoId } },
+            update: {},
+            create: {
+              songId: song.id,
+              provider: 'youtube',
+              externalId: videoId,
+              url: song.audioUrl,
+              attribution: originalCatalogAttribution,
+            },
+          });
+        }
+      }
+      this.logger.log(`Seeded ${VPOP_SHOWCASE_SONGS.length} catalog songs into MySQL.`);
+    } catch (error) {
+      this.logger.warn(
+        `Skipped seeding MySQL catalog: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
     }
   }
 
