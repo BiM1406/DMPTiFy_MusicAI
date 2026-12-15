@@ -235,6 +235,15 @@
   display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px;
   border-radius: var(--radius-pill); background: var(--accent-color); color: var(--background-primary);
 }
+.chat-rec-main {
+  display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; text-align: left;
+}
+.chat-rec-ext {
+  display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px;
+  border-radius: var(--radius-sm); color: var(--text-muted);
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.chat-rec-ext:hover { background: var(--glass-bg-hover); color: var(--accent-color); }
 
 /* Message Actions & Error Banner */
 .chat-message-actions { display: flex; gap: 4px; margin-top: 4px; padding-inline-start: 2px; }

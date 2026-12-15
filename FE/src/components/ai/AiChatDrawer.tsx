@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  ExternalLink,
   Pause,
   Play,
   Plus,
@@ -21,11 +22,26 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useDockedPanel } from '../../hooks/useDockedPanel';
 import { usePanelFocus } from '../../hooks/usePanelFocus';
 import { mapYouTubeTrackToSong, type YouTubeTrackDto } from '../../lib/api-client';
-import { streamConversation, type ConversationTurn } from '../../lib/conversation-api';
+import {
+  ChatStreamError,
+  classifyAiError,
+  streamConversation,
+  type ClassifiedAiError,
+  type ConversationTurn,
+} from '../../lib/conversation-api';
 import { canPlaySong } from '../../lib/playback-source';
 import { CoverImage } from '../common/CoverImage';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ChatSoundWave, ChatWelcomeScreen } from './ChatWelcomeScreen';
+
+export type ChatPhase =
+  | 'idle'
+  | 'sending'
+  | 'streaming'
+  | 'completed'
+  | 'cancelled'
+  | 'error'
+  | 'disabled';
 
 type Message = ConversationTurn & {
   id: string;
@@ -35,6 +51,16 @@ type Message = ConversationTurn & {
   status: 'complete' | 'streaming' | 'stopped' | 'error';
 };
 type Chat = { id: string; messages: Message[] };
+
+function formatTrackDuration(seconds?: number): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
 
 const quickPrompts = [
   'Nhạc thư giãn nhẹ nhàng.',
@@ -99,16 +125,27 @@ function CatalogMatches({ message }: { message: Message }) {
 
   if (
     message.status !== 'complete' ||
-    !['MUSIC_RECOMMENDATION', 'MOOD_RECOMMENDATION', 'MUSIC_SEARCH', 'PLAYBACK_REQUEST', 'FOLLOW_UP'].includes(
-      message.intent ?? '',
-    )
+    ![
+      'MUSIC_DISCUSSION',
+      'MUSIC_RECOMMENDATION',
+      'MOOD_RECOMMENDATION',
+      'MUSIC_SEARCH',
+      'PLAYBACK_REQUEST',
+      'FOLLOW_UP',
+      'EMOTIONAL_SUPPORT',
+    ].includes(message.intent ?? '')
   ) {
     return null;
   }
 
   const titles = new Set(
     Array.from(message.content.matchAll(/\*\*([^*\n]+)\*\*/g), (match) =>
-      match[1].trim().normalize('NFC').toLowerCase(),
+      match[1]
+        .replace(/^(?:#?\d+[.)]\s*|[-–•]\s*)/, '')
+        .split(/\s+[-–—]\s+/)[0]
+        .trim()
+        .normalize('NFC')
+        .toLowerCase(),
     ),
   );
   const matches = catalog
@@ -116,7 +153,7 @@ function CatalogMatches({ message }: { message: Message }) {
     .slice(0, 4);
   const ytTracks = (message.recommendations ?? [])
     .filter((track) => !matches.some((song) => song.youtubeVideoId === track.videoId))
-    .slice(0, 3);
+    .slice(0, 5);
 
   if (!matches.length && !ytTracks.length) {
     return message.intent === 'PLAYBACK_REQUEST' ? (
@@ -128,6 +165,7 @@ function CatalogMatches({ message }: { message: Message }) {
     <div className="chat-rec-list">
       {matches.map((song) => {
         const active = currentSong?.id === song.id && isPlaying;
+        const dur = formatTrackDuration(song.duration);
         return (
           <button
             key={song.id}
@@ -141,7 +179,7 @@ function CatalogMatches({ message }: { message: Message }) {
             </span>
             <span className="chat-rec-meta">
               <strong className="truncate">{song.title}</strong>
-              <small className="truncate">{song.artist}</small>
+              <small className="truncate">{song.artist}{dur ? ` · ${dur}` : ''}</small>
             </span>
             <span className="chat-rec-play" aria-hidden="true">
               {active ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
@@ -151,25 +189,43 @@ function CatalogMatches({ message }: { message: Message }) {
       })}
       {ytTracks.map((track) => {
         const mapped = mapYouTubeTrackToSong(track);
+        const active = currentSong?.id === mapped.id && isPlaying;
+        const dur = formatTrackDuration(track.durationSeconds);
         return (
-          <button
-            key={track.id}
-            type="button"
-            className="chat-rec-card"
-            aria-label={`Chọn ${track.title} trên YouTube`}
-            onClick={() => playSong(mapped)}
-          >
-            <span className="chat-rec-cover">
-              <CoverImage src={track.thumbnailUrl} sizes="40px" iconSize={16} />
-            </span>
-            <span className="chat-rec-meta">
-              <strong className="truncate">{track.title}</strong>
-              <small className="truncate">{track.channelTitle} · YouTube</small>
-            </span>
-            <span className="chat-rec-play" aria-hidden="true">
-              <Play size={14} fill="currentColor" />
-            </span>
-          </button>
+          <div key={track.id} className="chat-rec-card">
+            <button
+              type="button"
+              className="chat-rec-main"
+              aria-label={`${active ? 'Tạm dừng' : 'Phát'} ${track.title} trên YouTube`}
+              onClick={() => (currentSong?.id === mapped.id ? togglePlay() : playSong(mapped))}
+            >
+              <span className="chat-rec-cover">
+                <CoverImage src={track.thumbnailUrl} sizes="40px" iconSize={16} />
+              </span>
+              <span className="chat-rec-meta">
+                <strong className="truncate">{track.title}</strong>
+                <small className="truncate">
+                  {track.channelTitle}
+                  {dur ? ` · ${dur}` : ''} · YouTube
+                </small>
+              </span>
+              <span className="chat-rec-play" aria-hidden="true">
+                {active ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
+              </span>
+            </button>
+            {track.youtubeUrl && (
+              <a
+                href={track.youtubeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="chat-rec-ext"
+                aria-label={`Mở ${track.title} trên YouTube`}
+                title="Mở liên kết YouTube chính thức"
+              >
+                <ExternalLink size={14} />
+              </a>
+            )}
+          </div>
         );
       })}
     </div>
@@ -187,6 +243,7 @@ export function AiChatDrawer() {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const nearEnd = useRef(true);
   const request = useRef<AbortController | null>(null);
+  const requestSeq = useRef(0);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const docked = useDockedPanel();
@@ -195,15 +252,18 @@ export function AiChatDrawer() {
   const [chat, setChat] = useState<Chat | null>(null);
   const [restored, setRestored] = useState<Chat | null>(null);
   const [draft, setDraft] = useState('');
-  const [error, setError] = useState('');
+  const [errorState, setErrorState] = useState<ClassifiedAiError | null>(null);
   const [failedInput, setFailedInput] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<ChatPhase>('idle');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [draftNotice, setDraftNotice] = useState('');
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
+  const busy = phase === 'sending' || phase === 'streaming';
+
   useEffect(
     () => () => {
+      requestSeq.current += 1;
       request.current?.abort();
       request.current = null;
       if (copyTimer.current) clearTimeout(copyTimer.current);
@@ -232,16 +292,24 @@ export function AiChatDrawer() {
     textarea.current.style.height = Math.min(140, textarea.current.scrollHeight) + 'px';
   }, [draft, open]);
 
-  function reset() {
+  function reset(removeStored = false) {
+    requestSeq.current += 1;
     request.current?.abort();
     request.current = null;
     nearEnd.current = true;
     setShowScrollBottom(false);
-    setBusy(false);
+    setPhase('idle');
     const fresh = newChat();
     setChat(fresh);
     setRestored(fresh);
-    setError('');
+    if (removeStored) {
+      try {
+        sessionStorage.removeItem(storageKey);
+      } catch {
+        /* Ignore storage errors. */
+      }
+    }
+    setErrorState(null);
     setFailedInput(null);
     setDraft('');
     setCopiedId(null);
@@ -275,29 +343,32 @@ export function AiChatDrawer() {
     }
   }
 
-  async function send(value: string, regenerate = false) {
+  async function send(value: string, regenerate = false, fromComposer = false) {
     const text = value.trim();
     if (!text || request.current) return;
     const current = chat ?? restored ?? readChat(storageKey);
     const lastEntry = current.messages.at(-1);
     const retryingUnansweredUser =
       lastEntry?.role === 'user' && lastEntry.content === text;
-    const retryingAssistantError =
+    const retryingAssistantFailedOrStopped =
       lastEntry?.role === 'assistant' &&
-      lastEntry.status === 'error' &&
+      (lastEntry.status === 'error' || lastEntry.status === 'stopped') &&
       current.messages.at(-2)?.content === text;
 
     const previous = regenerate
       ? lastEntry?.role === 'assistant'
         ? current.messages.slice(0, -2)
-        : current.messages.slice(0, -1)
-      : retryingAssistantError
+        : retryingUnansweredUser
+          ? current.messages.slice(0, -1)
+          : current.messages
+      : retryingAssistantFailedOrStopped
         ? current.messages.slice(0, -2)
         : retryingUnansweredUser
           ? current.messages.slice(0, -1)
           : current.messages;
 
     const controller = new AbortController();
+    const seq = ++requestSeq.current;
     const assistant = createMessage('assistant', '', 'streaming');
     const user = createMessage('user', text, 'complete');
     const base = [...previous, user].slice(-59);
@@ -306,15 +377,22 @@ export function AiChatDrawer() {
     nearEnd.current = true;
     setShowScrollBottom(false);
     setChat({ id: current.id, messages: [...base, assistant] });
-    setDraft('');
-    setDraftNotice('');
-    setError('');
+    if (fromComposer) {
+      setDraft('');
+      setDraftNotice('');
+    } else {
+      setDraft((currentDraft) => (currentDraft.trim() === text ? '' : currentDraft));
+    }
+    setErrorState(null);
     setFailedInput(null);
     setCopiedId(null);
-    setBusy(true);
+    setPhase('sending');
 
     let reply = '';
     let recommendations: YouTubeTrackDto[] | undefined;
+    let completed = false;
+    const isStale = () => request.current !== controller || requestSeq.current !== seq;
+
     const update = (status: Message['status'], intent?: string) => {
       if (status === 'error' && !reply.trim()) {
         // Avoid leaving an empty AI bubble when a request fails before receiving any text.
@@ -334,29 +412,46 @@ export function AiChatDrawer() {
         historyFor(previous, text),
         controller.signal,
         (chunk) => {
-          if (request.current !== controller) return;
+          if (isStale()) return;
           reply += chunk;
+          setPhase('streaming');
           update('streaming');
         },
         (tracks) => {
-          if (request.current !== controller) return;
+          if (isStale()) return;
           recommendations = tracks;
         },
       );
-      if (request.current !== controller) return;
+      if (isStale()) return;
+      completed = true;
       update('complete', intent);
+      setErrorState(null);
+      setFailedInput(null);
+      setPhase('completed');
     } catch (failure) {
-      if (request.current !== controller) return;
-      update(controller.signal.aborted ? 'stopped' : 'error');
-      if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : 'Không gửi được tin nhắn.');
-        setFailedInput(text);
-        setDraft((currentDraft) => (currentDraft.trim() ? currentDraft : text));
+      if (isStale() || completed) return;
+      if (controller.signal.aborted) {
+        update('stopped');
+        setPhase('cancelled');
+        return;
       }
+      update('error');
+      const classified =
+        failure instanceof ChatStreamError
+          ? {
+              code: failure.code,
+              userMessage: failure.message,
+              headerStatus: failure.headerStatus,
+              retryable: failure.retryable,
+              isDisabledState: failure.isDisabledState,
+            }
+          : classifyAiError('INTERNAL_SERVER_ERROR');
+      setErrorState(classified);
+      setFailedInput(classified.retryable ? text : null);
+      setPhase(classified.isDisabledState ? 'disabled' : 'error');
     } finally {
       if (request.current === controller) {
         request.current = null;
-        setBusy(false);
       }
     }
   }
@@ -377,14 +472,17 @@ export function AiChatDrawer() {
   const lastAssistant = messages.at(-1);
   const showWelcome = !isRestoring && !busy && messages.length === 0;
 
-  const statusTone = busy ? 'busy' : error ? 'error' : 'ready';
-  const statusLabel = busy
-    ? 'Đang phản hồi…'
-    : error
-      ? error.includes('chưa được cấu hình')
-        ? 'AI chưa được cấu hình'
-        : 'Kết nối bị gián đoạn'
-      : 'Sẵn sàng trò chuyện';
+  const statusTone = busy ? 'busy' : phase === 'error' || phase === 'disabled' ? 'error' : 'ready';
+  const statusLabel =
+    phase === 'sending'
+      ? 'Đang gửi tin nhắn…'
+      : phase === 'streaming'
+        ? 'AI đang trả lời…'
+        : phase === 'completed'
+          ? 'Phản hồi hoàn tất'
+          : (phase === 'error' || phase === 'disabled') && errorState
+            ? errorState.headerStatus
+            : 'Sẵn sàng trò chuyện';
 
   const scrollToBottom = () => {
     if (!feed.current) return;
@@ -436,7 +534,7 @@ export function AiChatDrawer() {
               aria-label="Cuộc trò chuyện mới"
               title="Cuộc trò chuyện mới"
               className="chat-header-btn"
-              onClick={reset}
+              onClick={() => reset(false)}
             >
               <Plus size={19} />
             </button>
@@ -445,7 +543,7 @@ export function AiChatDrawer() {
               aria-label="Xóa lịch sử phiên"
               title="Xóa lịch sử phiên"
               className="chat-header-btn"
-              onClick={reset}
+              onClick={() => reset(true)}
             >
               <Trash2 size={18} />
             </button>
@@ -527,7 +625,10 @@ export function AiChatDrawer() {
                                 {isCopied ? <Check size={14} /> : <Copy size={14} />}
                               </button>
                             )}
-                            {!busy && message.id === lastAssistant?.id && lastUser?.role === 'user' && (
+                            {!busy &&
+                              message.id === lastAssistant?.id &&
+                              lastUser?.role === 'user' &&
+                              (message.status !== 'error' || errorState?.retryable !== false) && (
                               <button
                                 type="button"
                                 aria-label={message.status === 'complete' ? 'Tạo lại phản hồi' : 'Thử lại'}
@@ -544,10 +645,10 @@ export function AiChatDrawer() {
                   );
                 })}
 
-                {error && (
+                {errorState && (
                   <div role="alert" className="chat-error-banner">
-                    <span>{error}</span>
-                    {!busy && failedInput && (
+                    <span>{errorState.userMessage}</span>
+                    {!busy && failedInput && errorState.retryable && (
                       <button
                         type="button"
                         aria-label="Thử lại"
@@ -608,7 +709,7 @@ export function AiChatDrawer() {
             className="chat-composer"
             onSubmit={(event) => {
               event.preventDefault();
-              void send(draft);
+              void send(draft, false, true);
             }}
           >
             <div className="chat-composer-shell">
@@ -635,7 +736,7 @@ export function AiChatDrawer() {
                     return;
                   }
                   event.preventDefault();
-                  void send(draft);
+                  void send(draft, false, true);
                 }}
               />
               {busy ? (

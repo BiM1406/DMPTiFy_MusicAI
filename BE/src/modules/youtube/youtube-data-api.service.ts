@@ -225,31 +225,51 @@ export class YouTubeDataApiService {
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as {
           error?: {
+            status?: string;
             errors?: Array<{ reason?: string }>;
             details?: Array<{ reason?: string }>;
           };
         } | null;
-        const reason =
-          payload?.error?.errors?.[0]?.reason ||
-          payload?.error?.details?.[0]?.reason ||
-          '';
+        const reasons = [
+          ...(payload?.error?.errors?.map((entry) => entry.reason).filter((r): r is string => Boolean(r)) ?? []),
+          ...(payload?.error?.details?.map((entry) => entry.reason).filter((r): r is string => Boolean(r)) ?? []),
+        ];
+        const primaryReason = reasons[0] || payload?.error?.status || '';
+        const hasReason = (...candidates: string[]) =>
+          reasons.some((r) => candidates.includes(r));
 
-        this.logger.warn(`YouTube Data API ${path} failed with HTTP ${response.status} (${reason || 'unknown'})`);
+        this.logger.warn(
+          `YouTube Data API ${path} failed with HTTP ${response.status} (${primaryReason || 'unknown'})`,
+        );
 
-        if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded' || reason === 'rateLimitExceeded') {
+        if (
+          response.status === 429 ||
+          payload?.error?.status === 'RESOURCE_EXHAUSTED' ||
+          hasReason('quotaExceeded', 'dailyLimitExceeded', 'rateLimitExceeded', 'userRateLimitExceeded')
+        ) {
           throw youtubeError(429, 'YOUTUBE_QUOTA_EXCEEDED', 'Đã hết hạn mức YouTube Data API. Vui lòng thử lại sau.');
         }
-        if (
-          response.status === 400 &&
-          (reason === 'keyInvalid' || reason === 'API_KEY_INVALID')
-        ) {
+        if (hasReason('keyInvalid', 'keyExpired', 'API_KEY_INVALID')) {
           throw youtubeError(503, 'YOUTUBE_API_KEY_INVALID', 'YOUTUBE_API_KEY không hợp lệ.');
         }
-        if (response.status === 401 || response.status === 403) {
-          if (reason === 'keyInvalid' || reason === 'API_KEY_INVALID') {
-            throw youtubeError(503, 'YOUTUBE_API_KEY_INVALID', 'YOUTUBE_API_KEY không hợp lệ.');
-          }
-          throw youtubeError(503, 'YOUTUBE_PERMISSION_DENIED', 'YOUTUBE_API_KEY thiếu quyền truy cập YouTube Data API v3.');
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          hasReason(
+            'accessNotConfigured',
+            'forbidden',
+            'ipRefererBlocked',
+            'API_KEY_SERVICE_BLOCKED',
+            'API_KEY_IP_ADDRESS_BLOCKED',
+            'API_KEY_HTTP_REFERRER_BLOCKED',
+            'SERVICE_DISABLED',
+          )
+        ) {
+          throw youtubeError(
+            503,
+            'YOUTUBE_PERMISSION_DENIED',
+            'YOUTUBE_API_KEY thiếu quyền truy cập YouTube Data API v3.',
+          );
         }
         if (response.status === 404) {
           throw youtubeError(404, 'YOUTUBE_NOT_FOUND', 'Không tìm thấy nội dung yêu cầu trên YouTube.');
@@ -260,7 +280,10 @@ export class YouTubeDataApiService {
       return (await response.json()) as T;
     } catch (error) {
       if (error instanceof HttpException) throw error;
-      if (timeout.aborted) {
+      if (
+        timeout.aborted ||
+        (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+      ) {
         throw youtubeError(504, 'YOUTUBE_TIMEOUT', 'Yêu cầu tới YouTube Data API mất quá nhiều thời gian.');
       }
       this.logger.warn(`YouTube Data API ${path} network failure`);

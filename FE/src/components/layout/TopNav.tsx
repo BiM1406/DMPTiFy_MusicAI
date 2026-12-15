@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import Link from 'next/link';
-import { Ellipsis, LoaderCircle, LogIn, LogOut, Menu, MessageCircle, PictureInPicture2, Search, Shield, User, Users, X } from 'lucide-react';
+import { Ellipsis, LoaderCircle, LogIn, LogOut, Menu, MessageCircle, Search, Shield, User, Users, X } from 'lucide-react';
 import { useAudioStore } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useJamStore } from '../../store/useJamStore';
@@ -19,7 +19,6 @@ export function TopNav({ onMenuClick }: { onMenuClick: () => void }) {
   const searching = useAudioStore(s => s.isSearchingRemote);
   const toggleAiDrawer = useAudioStore(s => s.toggleAiDrawer);
   const isAiDrawerOpen = useAudioStore(s => s.isAiDrawerOpen);
-  const hasSong = useAudioStore(s => Boolean(s.currentSong));
   const user = useAuthStore(s => s.user);
   const openAuthModal = useOpenAuth();
   const logout = useAuthStore(s => s.logout);
@@ -28,7 +27,6 @@ export function TopNav({ onMenuClick }: { onMenuClick: () => void }) {
   const setDataError = useAudioStore(s => s.setDataError);
   const actions = [
     { label: 'Trợ lý AI', Icon: MessageCircle, run: toggleAiDrawer, active: isAiDrawerOpen },
-    { label: 'Trình phát thu nhỏ', Icon: PictureInPicture2, run: () => window.dispatchEvent(new Event('dmptify:mini-player')), disabled: !hasSong },
     { label: jamRoom ? `Phòng nghe chung · ${jamRoom.code}` : 'Phòng nghe chung', Icon: Users, run: () => openJamModal(), active: Boolean(jamRoom) },
   ];
   return <header data-glass="toolbar" className="app-header discovery-header">
@@ -42,14 +40,14 @@ export function TopNav({ onMenuClick }: { onMenuClick: () => void }) {
     </div>
     <div className="header-utilities">
       <div className="header-wide-actions">
-        {actions.map(({ label, Icon, run, active, disabled }) => <button type="button" className="header-action" key={Icon.displayName} aria-label={label}
-          title={label} aria-pressed={active} disabled={disabled} onClick={run}><Icon size={18} /></button>)}
+        {actions.map(({ label, Icon, run, active }) => <button type="button" className="header-action" key={Icon.displayName} aria-label={label}
+          title={label} aria-pressed={active} onClick={run}><Icon size={18} /></button>)}
         <ThemeSwitcher />
       </div>
       <span className="header-compact-actions">
         <Popover label="Tùy chọn nghe nhạc và giao diện" className="header-action" trigger={<Ellipsis size={20} />}>
           {close => <div className="header-menu-group">
-            {actions.map(({ label, Icon, run, active, disabled }) => <button type="button" key={Icon.displayName} aria-pressed={active} disabled={disabled}
+            {actions.map(({ label, Icon, run, active }) => <button type="button" key={Icon.displayName} aria-pressed={active}
               onClick={() => { close(); run(); }}><Icon size={16} />{label}</button>)}
             <p>Giao diện</p><ThemeChoices close={close} />
           </div>}

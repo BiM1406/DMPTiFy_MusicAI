@@ -6,7 +6,7 @@ import { Play, Pause, MessageCircle, Music2, SearchX, RotateCcw, LoaderCircle, C
 import type { CatalogStatus } from '../../hooks/useBackendSync';
 import { useAudioStore, type ChartsPeriod } from '../../store/useAudioStore';
 import { useAuthStore } from '../../store/useAuthStore';
-import { loadMoreYouTubeSearch } from '../../hooks/useLiveSongSearch';
+import { loadMoreYouTubeSearch, retryYouTubeSearch } from '../../hooks/useLiveSongSearch';
 import { fetchCharts } from '../../lib/api-client';
 import { canPlaySong, canPlayYouTubeVideo } from '../../lib/playback-source';
 import { getYouTubePlaybackAdapter } from '../../lib/youtube-playback-adapter';
@@ -133,14 +133,14 @@ export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retr
     const seenIds = new Set(filteredSongs.map((s) => s.id));
     const remoteMatches = remoteSearchResults.filter((s) => {
       if (seenIds.has(s.id)) return false;
-      if (selectedMood !== 'all' && selectedMood !== 'liked') {
-        return s.mood === selectedMood;
+      if (view === 'library' || selectedMood === 'liked') {
+        return Boolean(s.liked);
       }
       return true;
     });
 
     return [...filteredSongs, ...remoteMatches];
-  }, [filteredSongs, isLiveSearchActive, remoteSearchResults, selectedMood]);
+  }, [filteredSongs, isLiveSearchActive, remoteSearchResults, selectedMood, view]);
 
   const handlePlaySong = (song: Song) => {
     if (currentSong?.id === song.id) {
@@ -386,6 +386,14 @@ export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retr
                 {remoteSearchError}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => void retryYouTubeSearch()}
+              className="flex min-h-11 items-center gap-2 px-4 py-2.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 hover:bg-emerald-500/20 text-xs font-semibold border border-emerald-500/30 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Thử lại</span>
+            </button>
           </div>
         ) : displayedSongs.length === 0 ? (
           <div className="bg-surface-card rounded-2xl p-8 sm:p-12 flex flex-col items-center justify-center text-center gap-4 border border-dashed border-border-hairline">
@@ -416,6 +424,35 @@ export const MainContent: React.FC<MainContentProps> = ({ status, showcase, retr
             {displayedSongs.map((song, index) => <SongCard key={song.id} song={song} current={currentSong?.id === song.id}
               playing={currentSong?.id === song.id && isPlaying} onPlay={handlePlaySong} onLike={toggleLike}
               rank={view === 'charts' && !activePlaylistId && !trimmedQuery ? index + 1 : undefined} />)}
+          </div>
+        )}
+        {trimmedQuery.length >= 2 && displayedSongs.length > 0 && isSearchingRemote && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-center gap-2 pt-2 text-xs text-slate-600 dark:text-slate-400"
+          >
+            <LoaderCircle className="h-4 w-4 animate-spin text-emerald-700 dark:text-emerald-400" />
+            <span>Đang tìm thêm kết quả trên YouTube…</span>
+          </div>
+        )}
+        {trimmedQuery.length >= 2 && displayedSongs.length > 0 && !isSearchingRemote && remoteSearchError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-dashed border-border-hairline bg-surface-card px-4 py-3 text-xs text-slate-600 dark:text-slate-400"
+          >
+            <span className="inline-flex items-center gap-1.5 text-rose-500 font-medium">
+              <CircleAlert className="h-4 w-4 shrink-0" />
+              <span>{remoteSearchError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void retryYouTubeSearch()}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-full bg-emerald-500/10 px-3.5 py-1.5 font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Thử lại</span>
+            </button>
           </div>
         )}
         {isLiveSearchActive && remoteNextPageToken && (

@@ -8,25 +8,57 @@ import { GeminiClient } from './gemini.client.js';
 import { chatError, intents, type ChatIntent, type ChatTurn } from './conversation-protocol.js';
 
 const RECOMMENDATION_INTENTS: ReadonlySet<ChatIntent> = new Set([
+  'MUSIC_DISCUSSION',
   'MUSIC_RECOMMENDATION',
   'MOOD_RECOMMENDATION',
   'MUSIC_SEARCH',
   'PLAYBACK_REQUEST',
   'FOLLOW_UP',
+  'EMOTIONAL_SUPPORT',
 ]);
 
-function extractSongQueriesFromReply(text: string): string[] {
+const IGNORED_SONG_CANDIDATES =
+  /^(?:lưu ý|gợi ý|thể loại|tâm trạng|mẹo|chủ đề|danh sách|tên bài(?:\s+hát)?(?:\s*-\s*(?:tên\s+)?nghệ sĩ)?)$/i;
+
+export function extractSongQueriesFromReply(text: string): string[] {
   const seen = new Set<string>();
   const queries: string[] = [];
-  for (const match of text.matchAll(/\*\*([^*\n]{2,80})\*\*/g)) {
-    const candidate = match[1].trim();
-    const key = candidate.normalize('NFC').toLowerCase();
-    if (candidate && !seen.has(key)) {
+
+  const pushCandidate = (raw: string) => {
+    const cleaned = raw
+      .replace(/^(?:#?\d+[.)]\s*|[-–•]\s*)/, '')
+      .replace(/[:：]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length < 2 || cleaned.length > 100 || IGNORED_SONG_CANDIDATES.test(cleaned)) {
+      return;
+    }
+    const key = cleaned.normalize('NFC').toLowerCase();
+    if (!seen.has(key) && queries.length < 5) {
       seen.add(key);
-      queries.push(candidate);
-      if (queries.length >= 3) break;
+      queries.push(cleaned);
+    }
+  };
+
+  for (const match of text.matchAll(/\*\*([^*\n]{2,90})\*\*(?:\s*[-–—]\s*([^\n(*:]{2,50}))?/g)) {
+    const boldPart = match[1].trim();
+    if (/[:：]$/.test(boldPart)) continue;
+    const trailingArtist = match[2]?.trim();
+    const combined =
+      trailingArtist && !/\s[-–—]\s/.test(boldPart) ? `${boldPart} - ${trailingArtist}` : boldPart;
+    pushCandidate(combined);
+    if (queries.length >= 5) return queries;
+  }
+
+  if (queries.length === 0) {
+    for (const match of text.matchAll(
+      /^\s*(?:\d+[.)]|[-•*])\s+([^*\n:]{2,60}\s+[-–—]\s+[^*\n:(]{2,50})/gm,
+    )) {
+      pushCandidate(match[1]);
+      if (queries.length >= 5) break;
     }
   }
+
   return queries;
 }
 
@@ -125,6 +157,7 @@ export class ConversationController {
     let intent: ChatIntent = 'CASUAL_CHAT';
     let started = false;
     let hasText = false;
+    let completed = false;
     try {
       for await (let text of this.gemini.conversation(turns, cancellation.signal)) {
         if (!started) {
@@ -157,15 +190,31 @@ export class ConversationController {
         hasText = true;
       }
       if (!hasText) throw chatError(502, 'EMPTY_RESPONSE', 'Gemini chưa trả về nội dung.');
-      const recommendations = await this.resolveYouTubeRecommendations(intent, fullReply, cancellation.signal).catch(() => []);
+
+      let recTimeout: ReturnType<typeof setTimeout> | undefined;
+      const recommendations = await Promise.race([
+        this.resolveYouTubeRecommendations(intent, fullReply, cancellation.signal).catch(() => []),
+        new Promise<YouTubeTrackDto[]>((resolve) => {
+          recTimeout = setTimeout(() => resolve([]), 3800);
+        }),
+      ]).finally(() => {
+        if (recTimeout) clearTimeout(recTimeout);
+      });
+
       if (recommendations.length > 0 && !cancellation.signal.aborted) {
         await send({ type: 'recommendations', tracks: recommendations });
       }
-      await send({ type: 'done', provider: 'gemini', intent });
+      if (!cancellation.signal.aborted) {
+        await send({ type: 'done', provider: 'gemini', intent });
+        completed = true;
+      }
     } catch (error) {
-      if (cancellation.signal.aborted) return;
-      const failure = error instanceof HttpException ? error
-        : chatError(503, 'GEMINI_SERVICE_UNAVAILABLE', 'Trợ lý AI đang tạm thời không khả dụng.');
+      if (cancellation.signal.aborted || completed) return;
+      const failure = error instanceof HttpException
+        ? error
+        : response.headersSent
+          ? chatError(502, 'STREAM_INTERRUPTED', 'Luồng phản hồi từ AI bị ngắt giữa chừng.')
+          : chatError(503, 'GEMINI_SERVICE_UNAVAILABLE', 'Trợ lý AI đang tạm thời không khả dụng.');
       const payload = failure.getResponse();
       if (!response.headersSent) {
         if (typeof payload === 'object' && 'retryAfter' in payload) response.setHeader('Retry-After', String(payload.retryAfter));

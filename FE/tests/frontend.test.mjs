@@ -246,16 +246,14 @@ test('liquid-glass theme sets both dark and liquid-glass classes on root', () =>
   assert.equal(classes.has('light'), false);
 });
 
-test('useAudioStore manages crossfade and auto-pip settings', () => {
+test('useAudioStore manages crossfade settings without auto-pip state', () => {
   const s = loadStore();
   assert.equal(s.getState().crossfadeEnabled, true);
-  assert.equal(s.getState().autoPipEnabled, true);
+  assert.equal('autoPipEnabled' in s.getState(), false);
+  assert.equal('toggleAutoPip' in s.getState(), false);
 
   s.getState().toggleCrossfade();
   assert.equal(s.getState().crossfadeEnabled, false);
-
-  s.getState().toggleAutoPip();
-  assert.equal(s.getState().autoPipEnabled, false);
 
   s.getState().toggleCrossfade();
   assert.equal(s.getState().crossfadeEnabled, true);
@@ -479,4 +477,52 @@ test('useAudioStore manages playbackRate, 3-band EQ presets/gains, and charts fi
   s.getState().setChartsFilters('week', 'chill');
   assert.equal(s.getState().chartsPeriod, 'week');
   assert.equal(s.getState().chartsMood, 'chill');
+});
+
+test('Mini Player and Document Picture-in-Picture are permanently removed from frontend', () => {
+  assert.equal(
+    fs.existsSync(path.resolve(feRoot, 'src/components/player/FloatingMiniPip.tsx')),
+    false,
+    'FloatingMiniPip.tsx must not exist',
+  );
+  assert.equal(
+    fs.existsSync(path.resolve(feRoot, 'src/hooks/useTabVisibility.ts')),
+    false,
+    'useTabVisibility.ts must not exist',
+  );
+
+  function collectFiles(dir) {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...collectFiles(full));
+      else if (/\.(ts|tsx|css)$/.test(entry.name)) out.push(full);
+    }
+    return out;
+  }
+
+  const forbidden = [
+    'documentPictureInPicture',
+    'requestWindow',
+    'FloatingMiniPip',
+    'useTabVisibility',
+    'dmptify:mini-player',
+    'PictureInPicture2',
+    'data-mini-player',
+    'mini-window',
+    'mini-floating',
+    'autoPipEnabled',
+    'toggleAutoPip',
+  ];
+
+  for (const file of collectFiles(path.resolve(feRoot, 'src'))) {
+    const content = fs.readFileSync(file, 'utf8');
+    for (const token of forbidden) {
+      assert.equal(
+        content.includes(token),
+        false,
+        `Forbidden Mini Player/PiP token "${token}" found in ${path.relative(feRoot, file)}`,
+      );
+    }
+  }
 });

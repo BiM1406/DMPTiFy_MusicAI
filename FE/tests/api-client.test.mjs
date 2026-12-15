@@ -640,3 +640,194 @@ test('api-client covers charts filters, playlist detail, profile, and admin endp
   assert.equal(createdSong.ok, true);
   assert.equal(createdSong.data.id, 'song-new');
 });
+
+test('searchYouTubeMusic maps tracks, pagination metadata, structured errors, and abort signal', async () => {
+  const api = loadTsModule('src/lib/api-client.ts', {
+    fetch: async (url, init = {}) => {
+      if (init.signal?.aborted) {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      if (url.includes('q=disabled')) {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({
+            success: false,
+            error: {
+              statusCode: 503,
+              code: 'YOUTUBE_DISABLED',
+              message: 'Tính năng tìm kiếm YouTube hiện đang tắt.',
+            },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: [
+            {
+              id: 'yt-abc123XYZ89',
+              videoId: 'abc123XYZ89',
+              title: 'Em Của Ngày Hôm Qua',
+              channelTitle: 'Sơn Tùng M-TP Official',
+              thumbnailUrl: 'https://i.ytimg.com/vi/abc123XYZ89/hqdefault.jpg',
+              durationSeconds: 232,
+              embeddable: true,
+              available: true,
+              publishedAt: '2014-01-19T00:00:00Z',
+              sourceType: 'youtube-video',
+              playableDirect: false,
+              youtubeUrl: 'https://www.youtube.com/watch?v=abc123XYZ89',
+            },
+          ],
+          meta: {
+            nextPageToken: 'CAUQAA',
+            totalResults: 120,
+          },
+        }),
+      };
+    },
+  });
+
+  const okRes = await api.searchYouTubeMusic({ q: 'Em Của Ngày Hôm Qua', pageToken: 'CAAQAA', maxResults: 10 });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.items.length, 1);
+  assert.equal(okRes.items[0].id, 'yt-abc123XYZ89');
+  assert.equal(okRes.items[0].youtubeVideoId, 'abc123XYZ89');
+  assert.equal(okRes.items[0].title, 'Em Của Ngày Hôm Qua');
+  assert.equal(okRes.items[0].artist, 'Sơn Tùng M-TP Official');
+  assert.equal(okRes.items[0].duration, 232);
+  assert.equal(okRes.nextPageToken, 'CAUQAA');
+  assert.equal(okRes.totalResults, 120);
+
+  const disabledRes = await api.searchYouTubeMusic({ q: 'disabled' });
+  assert.equal(disabledRes.ok, false);
+  assert.equal(disabledRes.code, 'YOUTUBE_DISABLED');
+  assert.equal(disabledRes.error, 'Tính năng tìm kiếm YouTube hiện đang tắt.');
+
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(() => api.searchYouTubeMusic({ q: 'abort', signal: controller.signal }));
+});
+
+test('conversation-api classifies all 10 AI error codes, Retry eligibility, and ignores trailing read failure after done event', async () => {
+  const conv = loadTsModule('src/lib/conversation-api.ts', {
+    TextDecoder,
+    DOMException,
+    fetch: async (_url, init) => {
+      const parsed = JSON.parse(init.body);
+      if (parsed.message === 'disabled') {
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ error: { code: 'AI_CHAT_DISABLED', message: 'Trợ lý AI đang tắt.' } }),
+        };
+      }
+      if (parsed.message === 'quota') {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({ error: { code: 'GEMINI_QUOTA_EXCEEDED' } }),
+        };
+      }
+      if (parsed.message === 'timeout') {
+        return {
+          ok: false,
+          status: 504,
+          json: async () => ({ error: { code: 'GEMINI_TIMEOUT' } }),
+        };
+      }
+      if (parsed.message === 'network') {
+        throw new Error('ECONNREFUSED');
+      }
+      // Stream emits delta + recommendations + done, then throws on trailing read
+      let step = 0;
+      const encoder = new TextEncoder();
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader: () => ({
+            read: async () => {
+              step += 1;
+              if (step === 1) {
+                const payload =
+                  JSON.stringify({ type: 'intent', intent: 'MUSIC_RECOMMENDATION' }) + '\n' +
+                  JSON.stringify({ type: 'delta', text: 'Gợi ý **Bánh Mì Không - Đạt G**' }) + '\n' +
+                  JSON.stringify({ type: 'recommendations', tracks: [{ id: 'yt-12345678901', videoId: '12345678901', title: 'Bánh Mì Không', channelTitle: 'Đạt G', thumbnailUrl: '', durationSeconds: 245, embeddable: true, available: true, publishedAt: '', sourceType: 'youtube-video', playableDirect: false, youtubeUrl: 'https://www.youtube.com/watch?v=12345678901' }] }) + '\n' +
+                  JSON.stringify({ type: 'done', provider: 'gemini', intent: 'MUSIC_RECOMMENDATION' }) + '\n';
+                return { done: false, value: encoder.encode(payload) };
+              }
+              throw new Error('Socket closed abruptly after done');
+            },
+            cancel: async () => undefined,
+            releaseLock: () => undefined,
+          }),
+        },
+      };
+    },
+  });
+
+  // Verify non-retryable classifications
+  assert.equal(conv.classifyAiError('AI_CHAT_DISABLED', 503).code, 'AI_DISABLED');
+  assert.equal(conv.classifyAiError('AI_CHAT_DISABLED', 503).retryable, false);
+  assert.equal(conv.classifyAiError('GEMINI_API_KEY_MISSING', 503).code, 'API_KEY_MISSING');
+  assert.equal(conv.classifyAiError('GEMINI_API_KEY_MISSING', 503).retryable, false);
+  assert.equal(conv.classifyAiError('GEMINI_API_KEY_INVALID', 503).code, 'API_KEY_INVALID');
+  assert.equal(conv.classifyAiError('GEMINI_API_KEY_INVALID', 503).retryable, false);
+  assert.equal(conv.classifyAiError('GEMINI_MODEL_NOT_FOUND', 503).code, 'MODEL_NOT_FOUND');
+  assert.equal(conv.classifyAiError('GEMINI_MODEL_NOT_FOUND', 503).retryable, false);
+  assert.equal(conv.classifyAiError('GEMINI_QUOTA_EXCEEDED', 429).code, 'QUOTA_EXCEEDED');
+  assert.equal(conv.classifyAiError('GEMINI_QUOTA_EXCEEDED', 429).retryable, false);
+
+  // Verify retryable classifications
+  assert.equal(conv.classifyAiError('GEMINI_RATE_LIMITED', 429).code, 'RATE_LIMITED');
+  assert.equal(conv.classifyAiError('GEMINI_RATE_LIMITED', 429).retryable, true);
+  assert.equal(conv.classifyAiError('NETWORK_ERROR', 503).code, 'NETWORK_ERROR');
+  assert.equal(conv.classifyAiError('NETWORK_ERROR', 503).retryable, true);
+  assert.equal(conv.classifyAiError('GEMINI_TIMEOUT', 504).code, 'TIMEOUT');
+  assert.equal(conv.classifyAiError('GEMINI_TIMEOUT', 504).retryable, true);
+  assert.equal(conv.classifyAiError('STREAM_INTERRUPTED', 502).code, 'STREAM_INTERRUPTED');
+  assert.equal(conv.classifyAiError('STREAM_INTERRUPTED', 502).retryable, true);
+  assert.equal(conv.classifyAiError('INTERNAL_SERVER_ERROR', 500).code, 'INTERNAL_SERVER_ERROR');
+  assert.equal(conv.classifyAiError('INTERNAL_SERVER_ERROR', 500).retryable, true);
+
+  // Verify disabled does not allow retry
+  const signal = new AbortController().signal;
+  await assert.rejects(
+    () => conv.streamConversation('conv-1234567890123456', 'disabled', [], signal, () => {}),
+    (err) => err.code === 'AI_DISABLED' && err.retryable === false,
+  );
+
+  // Verify quota exceeded
+  await assert.rejects(
+    () => conv.streamConversation('conv-1234567890123456', 'quota', [], signal, () => {}),
+    (err) => err.code === 'QUOTA_EXCEEDED' && err.retryable === false,
+  );
+
+  // Verify network error is retryable
+  await assert.rejects(
+    () => conv.streamConversation('conv-1234567890123456', 'network', [], signal, () => {}),
+    (err) => err.code === 'NETWORK_ERROR' && err.retryable === true,
+  );
+
+  // Verify completion stops cleanly without throwing even if socket drops afterwards
+  let collected = '';
+  let recs = [];
+  const intent = await conv.streamConversation(
+    'conv-1234567890123456',
+    'ok',
+    [],
+    signal,
+    (chunk) => { collected += chunk; },
+    (tracks) => { recs = tracks; },
+  );
+  assert.equal(intent, 'MUSIC_RECOMMENDATION');
+  assert.equal(collected, 'Gợi ý **Bánh Mì Không - Đạt G**');
+  assert.equal(recs.length, 1);
+  assert.equal(recs[0].videoId, '12345678901');
+});

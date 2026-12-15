@@ -10,7 +10,6 @@ import {
   MessageCircle,
   Mic2,
   Pause,
-  PictureInPicture2,
   Play,
   Search,
   SkipBack,
@@ -20,12 +19,9 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { createPortal } from 'react-dom';
 import { EQ_PRESETS, type EqPreset, useAudioStore } from '../../store/useAudioStore';
 import { CoverImage } from '../common/CoverImage';
 import { resolveEmbeddableSong } from '../../lib/api-client';
-import { useTabVisibility } from '../../hooks/useTabVisibility';
-import { FloatingMiniPip } from './FloatingMiniPip';
 import { PlaybackModeButton } from './PlaybackModeButton';
 import { Popover } from '../common/Popover';
 import './player.css';
@@ -200,9 +196,6 @@ export const BottomPlayer: React.FC = () => {
 
   const recoveryAttemptedSongIdRef = useRef<string | null>(null);
   const lastHandledRequestRef = useRef<number>(-1);
-
-  const { pipWindow, showInTabMiniPlayer, openDocumentPip, closeMiniPlayer } =
-    useTabVisibility();
 
   const currentSong = useAudioStore((s) => s.currentSong);
   const isPlaying = useAudioStore((s) => s.isPlaying);
@@ -671,15 +664,6 @@ export const BottomPlayer: React.FC = () => {
       <CrossfadeControl disabled={!capabilities.crossfade} />
       <button
         type="button"
-        onClick={openDocumentPip}
-        aria-label="Thu nhỏ trình phát nổi (Picture-in-Picture)"
-        title="Picture-in-Picture khi đổi tab"
-        className="flex h-11 w-11 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/5 transition-colors"
-      >
-        <PictureInPicture2 size={18} />
-      </button>
-      <button
-        type="button"
         onClick={toggleLyrics}
         aria-label="Lời bài hát Karaoke"
         aria-expanded={isLyricsOpen}
@@ -956,24 +940,6 @@ export const BottomPlayer: React.FC = () => {
       <div className="hidden min-w-0 items-center justify-end gap-1.5 sm:col-start-3 sm:row-start-1 xl:flex lg:gap-2">
         {actions}
       </div>
-      {showInTabMiniPlayer && (
-        <FloatingMiniPip
-          onClose={closeMiniPlayer}
-          onNext={handleManualNext}
-          onSeek={handleSeek}
-          standalone={false}
-        />
-      )}
-      {pipWindow &&
-        createPortal(
-          <FloatingMiniPip
-            onClose={closeMiniPlayer}
-            onNext={handleManualNext}
-            onSeek={handleSeek}
-            standalone
-          />,
-          pipWindow.document.body,
-        )}
     </footer>
   );
 };

@@ -54,44 +54,119 @@ export class GeminiClient {
     if (!/^gemini-[\w.-]+$/.test(model)) {
       throw chatError(503, 'GEMINI_MODEL_NOT_FOUND', 'Chưa cấu hình model Gemini hợp lệ.');
     }
-    const timeout = AbortSignal.timeout(settings.timeoutMs);
-    const signal = AbortSignal.any([cancellation, timeout]);
+
+    const timeoutController = new AbortController();
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    const armTimeout = () => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      timeoutTimer = setTimeout(() => {
+        timeoutController.abort(new DOMException('Gemini inactivity timeout', 'TimeoutError'));
+      }, settings.timeoutMs);
+    };
+    const clearArmedTimeout = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+    };
+
+    const signal = AbortSignal.any([cancellation, timeoutController.signal]);
     const method = settings.streaming ? 'streamGenerateContent?alt=sse' : 'generateContent';
+    const buildInit = (targetModel: string, attemptSignal: AbortSignal): RequestInit => ({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      signal: attemptSignal,
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: chatPrompt }] },
+        contents: turns.map((turn) => ({
+          role: turn.role === 'user' ? 'user' : 'model',
+          parts: [{ text: turn.content }],
+        })),
+        generationConfig: {
+          maxOutputTokens: settings.maxOutputTokens,
+          responseModalities: ['TEXT'],
+          ...(/^gemini-2\.5-flash/i.test(targetModel) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+        },
+      }),
+    });
+    const buildUrl = (targetModel: string) =>
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:${method}`;
+
+    let received = false;
     try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${method}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: chatPrompt }] },
-          contents: turns.map(turn => ({
-            role: turn.role === 'user' ? 'user' : 'model',
-            parts: [{ text: turn.content }],
-          })),
-          generationConfig: { maxOutputTokens: settings.maxOutputTokens, responseModalities: ['TEXT'] },
-        }),
-      });
+      armTimeout();
+      let response: Response;
+      if (this.config.nodeEnv !== 'test' && settings.timeoutMs >= 5000) {
+        const candidates = Array.from(new Set([model, 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest']));
+        let lastResponse: Response | undefined;
+        let lastError: unknown;
+        for (let idx = 0; idx < candidates.length; idx++) {
+          const candidateModel = candidates[idx];
+          const isLast = idx === candidates.length - 1;
+          const ttfbAbort = !isLast ? AbortSignal.timeout(Math.min(10_000, settings.timeoutMs)) : undefined;
+          const attemptSignal = ttfbAbort ? AbortSignal.any([signal, ttfbAbort]) : signal;
+          try {
+            const candidateRes = await fetch(buildUrl(candidateModel), buildInit(candidateModel, attemptSignal));
+            if (candidateRes.status === 503 && !isLast && !signal.aborted) {
+              this.logger.warn(`Gemini model ${candidateModel} overloaded (503), trying fallback model...`);
+              await candidateRes.body?.cancel().catch(() => undefined);
+              continue;
+            }
+            lastResponse = candidateRes;
+            break;
+          } catch (attemptErr) {
+            if (signal.aborted) throw attemptErr;
+            if (!isLast && ttfbAbort?.aborted) {
+              this.logger.warn(`Gemini model ${candidateModel} TTFB exceeded 10s, trying fallback model...`);
+              continue;
+            }
+            lastError = attemptErr;
+            break;
+          }
+        }
+        if (!lastResponse) {
+          throw lastError ?? new Error('Gemini upstream unreachable');
+        }
+        response = lastResponse;
+      } else {
+        response = await fetch(buildUrl(model), buildInit(model, signal));
+      }
+
+      armTimeout();
       if (!response.ok) {
-        const payload = await response.json().catch(() => null);
-        const reason = payload?.error?.details?.find((detail: { reason?: string }) => detail.reason)?.reason;
-        const error = providerError(response.status, reason);
+        const payload = (await response.json().catch(() => null)) as {
+          error?: {
+            message?: string;
+            details?: Array<{ '@type'?: string; reason?: string }>;
+          };
+        } | null;
+        const details = payload?.error?.details ?? [];
+        const hasQuotaDetail = details.some((detail) => detail['@type']?.includes('QuotaFailure'));
+        const reason =
+          details.find((detail) => detail.reason)?.reason ??
+          (hasQuotaDetail ? 'RESOURCE_EXHAUSTED_QUOTA' : undefined);
+        const error = providerError(response.status, reason, payload?.error?.message);
         const retryAfter = response.headers.get('Retry-After');
         if (retryAfter && response.status === 429) {
-          const seconds = /^\d+$/.test(retryAfter) ? Number(retryAfter) : Math.ceil((Date.parse(retryAfter) - Date.now()) / 1000);
+          const seconds = /^\d+$/.test(retryAfter)
+            ? Number(retryAfter)
+            : Math.ceil((Date.parse(retryAfter) - Date.now()) / 1000);
           if (Number.isFinite(seconds) && seconds > 0) {
-            throw new HttpException({ ...error.getResponse() as object, retryAfter: seconds }, error.getStatus());
+            throw new HttpException({ ...(error.getResponse() as object), retryAfter: seconds }, error.getStatus());
           }
         }
         throw error;
       }
       if (!response.body) throw chatError(502, 'EMPTY_RESPONSE', 'Gemini chưa trả về nội dung.');
       const events = settings.streaming ? geminiEvents(response.body) : [await response.json()];
-      let received = false;
       for await (const event of events) {
+        armTimeout();
         const payload = event as GeminiGenerateContentResponse;
         const candidate = payload.candidates?.[0];
-        if (payload.promptFeedback?.blockReason ||
-            ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'].includes(candidate?.finishReason ?? '')) {
+        if (
+          payload.promptFeedback?.blockReason ||
+          ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'].includes(candidate?.finishReason ?? '')
+        ) {
           throw chatError(422, 'RESPONSE_BLOCKED', 'Gemini không thể trả lời nội dung này.');
         }
         for (const part of candidate?.content?.parts ?? []) {
@@ -101,11 +176,20 @@ export class GeminiClient {
           }
         }
       }
+      clearArmedTimeout();
       if (!received) throw chatError(502, 'EMPTY_RESPONSE', 'Gemini chưa trả về nội dung.');
     } catch (error) {
+      clearArmedTimeout();
       if (cancellation.aborted || error instanceof HttpException) throw error;
-      if (timeout.aborted) throw chatError(504, 'GEMINI_TIMEOUT', 'Phản hồi mất quá nhiều thời gian.');
+      if (timeoutController.signal.aborted) {
+        throw chatError(504, 'GEMINI_TIMEOUT', 'Phản hồi mất quá nhiều thời gian.');
+      }
+      if (received) {
+        throw chatError(502, 'STREAM_INTERRUPTED', 'Luồng phản hồi từ AI bị ngắt giữa chừng.');
+      }
       throw chatError(503, 'NETWORK_ERROR', 'Không thể kết nối đến Gemini.');
+    } finally {
+      clearArmedTimeout();
     }
   }
 

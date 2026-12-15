@@ -95,7 +95,6 @@ interface AudioStore {
   remoteSearchResults: Song[] | null;
   remoteSearchError: string | null;
   remoteNextPageToken: string | null;
-  autoPipEnabled: boolean;
   crossfadeEnabled: boolean;
   crossfadeDuration: number;
   isCrossfading: boolean;
@@ -124,7 +123,6 @@ interface AudioStore {
   nextSong: (reason?: AdvanceReason) => void;
   prevSong: () => void;
   toggleLike: (songId: string) => void;
-  toggleAutoPip: () => void;
   toggleCrossfade: () => void;
   setCrossfadeDuration: (seconds: number) => void;
   setIsCrossfading: (isCrossfading: boolean) => void;
@@ -230,7 +228,6 @@ export const useAudioStore = create<AudioStore>((set, get) => {
   playbackRequest: 0,
   ytPlayerState: 'IDLE',
   setYtPlayerState: (ytPlayerState) => set({ ytPlayerState }),
-  autoPipEnabled: true,
   crossfadeEnabled: true,
   crossfadeDuration: 5,
   isCrossfading: false,
@@ -248,7 +245,10 @@ export const useAudioStore = create<AudioStore>((set, get) => {
     selectedMood: 'all',
     searchQuery: '',
     isSearchingRemote: false,
+    isLoadingMoreRemote: false,
     remoteSearchResults: null,
+    remoteSearchError: null,
+    remoteNextPageToken: null,
     queue: view === 'library'
       ? s.catalog.filter(x => x.liked)
       : view === 'charts'
@@ -266,7 +266,10 @@ export const useAudioStore = create<AudioStore>((set, get) => {
       selectedMood: 'all',
       searchQuery: '',
       isSearchingRemote: false,
+      isLoadingMoreRemote: false,
       remoteSearchResults: null,
+      remoteSearchError: null,
+      remoteNextPageToken: null,
       queue: playlist.songIds.flatMap(songId => s.catalog.filter(song => song.id === songId)),
     };
   }),
@@ -599,7 +602,13 @@ export const useAudioStore = create<AudioStore>((set, get) => {
     set({
       searchQuery: query,
       ...(query.trim().length < 2
-        ? { isSearchingRemote: false, remoteSearchResults: null }
+        ? {
+            isSearchingRemote: false,
+            isLoadingMoreRemote: false,
+            remoteSearchResults: null,
+            remoteSearchError: null,
+            remoteNextPageToken: null,
+          }
         : {}),
     }),
   setRemoteSearchState: (isSearchingRemote, remoteSearchResults, options) =>
@@ -668,7 +677,6 @@ export const useAudioStore = create<AudioStore>((set, get) => {
       };
     });
   },
-  toggleAutoPip: () => set((state) => ({ autoPipEnabled: !state.autoPipEnabled })),
   toggleCrossfade: () =>
     set((state) => {
       const nextEnabled = !state.crossfadeEnabled;
@@ -712,7 +720,10 @@ export const useAudioStore = create<AudioStore>((set, get) => {
       searchQuery: '',
       selectedMood: 'all',
       isSearchingRemote: false,
+      isLoadingMoreRemote: false,
       remoteSearchResults: null,
+      remoteSearchError: null,
+      remoteNextPageToken: null,
     }),
   });
 });

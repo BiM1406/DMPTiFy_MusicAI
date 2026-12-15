@@ -91,4 +91,31 @@ describe('Gemini conversation without database providers', () => {
     const result = await request(app.getHttpServer()).post(route).send(body).expect(504);
     expect(result.body.error.code).toBe('GEMINI_TIMEOUT');
   });
+
+  it('distinguishes AI_CHAT_DISABLED and QuotaFailure details', async () => {
+    vi.spyOn(configuration, 'aiChat', 'get').mockReturnValue({
+      ...configuration.aiChat,
+      enabled: false,
+    });
+    const disabled = await request(app.getHttpServer()).post(route).send(body).expect(503);
+    expect(disabled.body.error.code).toBe('AI_CHAT_DISABLED');
+
+    vi.restoreAllMocks();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      error: {
+        details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure' }],
+        message: 'You exceeded your current quota',
+      },
+    }), { status: 429 })));
+    const quota = await request(app.getHttpServer()).post(route).send(body).expect(429);
+    expect(quota.body.error.code).toBe('GEMINI_QUOTA_EXCEEDED');
+  });
+
+  it('maps Gemini HTTP 500 to INTERNAL_SERVER_ERROR', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      error: { message: 'internal failure' },
+    }), { status: 500 })));
+    const internal = await request(app.getHttpServer()).post(route).send(body).expect(502);
+    expect(internal.body.error.code).toBe('INTERNAL_SERVER_ERROR');
+  });
 });

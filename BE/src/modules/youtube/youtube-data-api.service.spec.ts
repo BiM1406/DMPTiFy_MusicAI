@@ -184,5 +184,72 @@ describe('YouTubeDataApiService (YouTube Data API v3)', () => {
     await expect(service.searchTracks({ q: 'network test' })).rejects.toMatchObject({
       response: { code: 'YOUTUBE_NETWORK_ERROR' },
     });
+
+    // TimeoutError
+    const timeoutErr = new Error('The operation was aborted due to timeout');
+    timeoutErr.name = 'TimeoutError';
+    globalThis.fetch = vi.fn().mockRejectedValueOnce(timeoutErr) as typeof fetch;
+    await expect(service.searchTracks({ q: 'timeout test' })).rejects.toMatchObject({
+      status: 504,
+      response: { code: 'YOUTUBE_TIMEOUT' },
+    });
+
+    // Multi-detail Google RPC API_KEY_INVALID (e.g. details[0] is BadRequest, details[1] is ErrorInfo)
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            status: 'INVALID_ARGUMENT',
+            details: [
+              { '@type': 'type.googleapis.com/google.rpc.BadRequest' },
+              { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' },
+            ],
+          },
+        }),
+        { status: 400 },
+      ),
+    ) as typeof fetch;
+    await expect(service.searchTracks({ q: 'rpc invalid key' })).rejects.toMatchObject({
+      status: 503,
+      response: { code: 'YOUTUBE_API_KEY_INVALID' },
+    });
+
+    // Access denied / API not enabled in GCP project
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: { errors: [{ reason: 'accessNotConfigured' }] },
+        }),
+        { status: 403 },
+      ),
+    ) as typeof fetch;
+    await expect(service.searchTracks({ q: 'access denied test' })).rejects.toMatchObject({
+      status: 503,
+      response: { code: 'YOUTUBE_PERMISSION_DENIED' },
+    });
+
+    // Empty search results return 200-ready empty list without extra videos.list request
+    const emptyFetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ items: [], pageInfo: { totalResults: 0 } }), { status: 200 }),
+    );
+    globalThis.fetch = emptyFetch as typeof fetch;
+    const emptyPage = await service.searchTracks({ q: 'khong co ket qua xyz123' });
+    expect(emptyPage.items).toEqual([]);
+    expect(emptyPage.nextPageToken).toBeNull();
+    expect(emptyFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes YOUTUBE_DISABLED from YOUTUBE_API_KEY_MISSING', async () => {
+    const disabledService = createService({ YOUTUBE_ENABLED: 'false' });
+    await expect(disabledService.searchTracks({ q: 'Em của ngày hôm qua' })).rejects.toMatchObject({
+      status: 503,
+      response: { code: 'YOUTUBE_DISABLED' },
+    });
+
+    const missingKeyService = createService({ YOUTUBE_ENABLED: 'true', YOUTUBE_API_KEY: '' });
+    await expect(missingKeyService.searchTracks({ q: 'Em của ngày hôm qua' })).rejects.toMatchObject({
+      status: 503,
+      response: { code: 'YOUTUBE_API_KEY_MISSING' },
+    });
   });
 });

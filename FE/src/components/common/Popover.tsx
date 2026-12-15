@@ -14,7 +14,7 @@ interface PopoverProps {
   pressed?: boolean;
 }
 
-/** Place a disclosure in its trigger's document, including a Document PiP window. */
+/** Place a disclosure anchored to its trigger element. */
 export function Popover({ label, trigger, children, className, panelClassName = '', side = 'below', disabled, pressed }: PopoverProps) {
   const id = useId();
   const anchor = useRef<HTMLButtonElement>(null);
