@@ -25,6 +25,7 @@
     "typecheck": "npm --prefix BE run typecheck && npm --prefix FE run typecheck",
     "db:validate": "npm --prefix BE run prisma:validate",
     "test:e2e": "npm --prefix BE run test:e2e",
+    "verify:vnpay": "node scripts/verify-vnpay-sandbox.mjs",
     "docker:config": "docker compose --env-file .env -f BE/docker-compose.mysql.yml --profile existing-mysql config --quiet"
   }
 }

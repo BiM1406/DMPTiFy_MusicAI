@@ -411,6 +411,22 @@ export const fetchListeningHistory = (cursor?: string) =>
 export const createVipCheckout = () =>
   requestApiDetailed<{ paymentUrl: string; txnRef: string }>('/v1/payments/vnpay/create-url', { method: 'POST', body: {} });
 
+export interface VnpayReturnVerificationDto {
+  verified: boolean;
+  code: string;
+  txnRef: string;
+}
+
+export function verifyVnpayReturnApi(
+  queryString: string,
+): Promise<ApiMutationResult<VnpayReturnVerificationDto>> {
+  const params = new URLSearchParams(queryString);
+  params.set('format', 'json');
+  return requestApiDetailed<VnpayReturnVerificationDto>(
+    `/v1/payments/vnpay/return?${params.toString()}`,
+  );
+}
+
 export async function toggleSongLike(
   songId: string,
   liked?: boolean,

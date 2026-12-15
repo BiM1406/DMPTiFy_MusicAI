@@ -526,3 +526,67 @@ test('Mini Player and Document Picture-in-Picture are permanently removed from f
     }
   }
 });
+
+test('vnpay-result helpers parse VNPay query params, map response codes, and resolve UI stages', () => {
+  const vnpay = loadStore('src/lib/vnpay-result.ts', { URLSearchParams });
+
+  const parsed = vnpay.parseVnpayReturnParams(
+    '?vnp_TxnRef=DMP2026121501&vnp_Amount=4900000&vnp_ResponseCode=00&vnp_TransactionStatus=00&vnp_TransactionNo=14123456&vnp_BankCode=NCB&vnp_PayDate=20261215161005&extra=drop',
+  );
+  assert.equal(parsed.hasParams, true);
+  assert.equal(parsed.txnRef, 'DMP2026121501');
+  assert.equal(parsed.amountVnd, 49000);
+  assert.equal(parsed.bankCode, 'NCB');
+  assert.equal(parsed.verifyQueryString.includes('extra='), false);
+  assert.equal(vnpay.formatVnpayPayDate(parsed.payDate), '15/12/2026 16:10:05');
+
+  assert.equal(vnpay.getVnpayResponseInfo('00').isSuccessCode, true);
+  assert.equal(vnpay.getVnpayResponseInfo('24').isSuccessCode, false);
+  assert.ok(vnpay.getVnpayResponseInfo('24').title.includes('hủy'));
+
+  assert.equal(
+    vnpay.resolvePaymentResultStage({ hasParams: false, verifying: false, verified: null, responseCode: '' }),
+    'empty',
+  );
+  assert.equal(
+    vnpay.resolvePaymentResultStage({ hasParams: true, verifying: true, verified: null, responseCode: '00' }),
+    'verifying',
+  );
+  assert.equal(
+    vnpay.resolvePaymentResultStage({ hasParams: true, verifying: false, verified: false, responseCode: '00' }),
+    'invalid_signature',
+  );
+  assert.equal(
+    vnpay.resolvePaymentResultStage({
+      hasParams: true,
+      verifying: false,
+      verified: true,
+      responseCode: '00',
+      transactionStatus: '00',
+      dbTransaction: { txnRef: 'DMP1', status: 'PENDING', amountVnd: 49000, vnpTransactionNo: null, paidAt: null },
+    }),
+    'success_pending_ipn',
+  );
+  assert.equal(
+    vnpay.resolvePaymentResultStage({
+      hasParams: true,
+      verifying: false,
+      verified: true,
+      responseCode: '00',
+      transactionStatus: '00',
+      dbTransaction: { txnRef: 'DMP1', status: 'PAID', amountVnd: 49000, vnpTransactionNo: '14123456', paidAt: '2026-12-15T09:10:05Z' },
+    }),
+    'success_confirmed',
+  );
+  assert.equal(
+    vnpay.resolvePaymentResultStage({
+      hasParams: true,
+      verifying: false,
+      verified: true,
+      responseCode: '24',
+      transactionStatus: '02',
+      dbTransaction: null,
+    }),
+    'failed',
+  );
+});

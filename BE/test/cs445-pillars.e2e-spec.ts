@@ -408,15 +408,27 @@ describe('CS445 5-Pillar Architecture (e2e)', () => {
     expect('success' in replayRes.body).toBe(false);
     expect(notifications.getSentEmails()).toHaveLength(1);
 
-    // Return endpoint verifies signed params cleanly
+    // Return endpoint verifies signed params cleanly (JSON) and redirects browsers to FE /payment/result
     const returnRes = await request(app.getHttpServer())
       .get('/api/v1/payments/vnpay/return')
-      .query(validQuery)
+      .query({ ...validQuery, format: 'json' })
       .expect(200);
     expect(returnRes.body).toEqual({
       success: true,
       data: { verified: true, code: '00', txnRef },
     });
+
+    const browserReturnRes = await request(app.getHttpServer())
+      .get('/api/v1/payments/vnpay/return')
+      .set('Accept', 'text/html,application/xhtml+xml')
+      .query({ ...validQuery, untrusted: 'ignored' })
+      .expect(302);
+    const redirectTarget = new URL(browserReturnRes.headers.location as string);
+    expect(redirectTarget.origin).toBe(config.frontendUrl);
+    expect(redirectTarget.pathname).toBe('/payment/result');
+    expect(redirectTarget.searchParams.get('vnp_TxnRef')).toBe(txnRef);
+    expect(redirectTarget.searchParams.get('vnp_ResponseCode')).toBe('00');
+    expect(redirectTarget.searchParams.get('untrusted')).toBeNull();
   });
 
   it('Hardening & Swagger Docs: exposes /api/docs + OpenAPI 3.1 (without billing), sets security & rate-limit headers, and supports song pagination', async () => {

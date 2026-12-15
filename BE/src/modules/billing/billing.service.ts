@@ -186,15 +186,33 @@ export class BillingService {
 
   handleReturn(query: Record<string, unknown>): VnpayReturnResult {
     const merchant = this.merchant();
-    const verified = !!merchant && query.vnp_TmnCode === merchant.tmnCode &&
-      this.vnpaySigner.verifySignature(query, merchant.hashSecret);
-    const code = typeof query.vnp_ResponseCode === 'string' ? query.vnp_ResponseCode : '';
-    const txnRef = typeof query.vnp_TxnRef === 'string' ? query.vnp_TxnRef : '';
+    const vnpParams: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(query)) {
+      if (key.startsWith('vnp_')) {
+        vnpParams[key] = value;
+      }
+    }
+    const verified = !!merchant && vnpParams.vnp_TmnCode === merchant.tmnCode &&
+      this.vnpaySigner.verifySignature(vnpParams, merchant.hashSecret);
+    const code = typeof vnpParams.vnp_ResponseCode === 'string' ? vnpParams.vnp_ResponseCode : '';
+    const txnRef = typeof vnpParams.vnp_TxnRef === 'string' ? vnpParams.vnp_TxnRef : '';
     return {
       verified,
       code,
       txnRef,
     };
+  }
+
+  buildFrontendReturnUrl(query: Record<string, unknown>): string {
+    const target = new URL('/payment/result', this.config.frontendUrl);
+    for (const [key, rawValue] of Object.entries(query)) {
+      if (!key.startsWith('vnp_')) continue;
+      const value = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+      if (typeof value === 'string' && value.length > 0 && value.length <= 512) {
+        target.searchParams.set(key, value);
+      }
+    }
+    return target.toString();
   }
 
   private merchant() {

@@ -82,6 +82,7 @@ describe('BillingService', () => {
 
     const mockConfig = {
       port: 3001,
+      frontendUrl: 'http://localhost:3000',
       vnpayTmnCode: 'DMPTIFY_TEST',
       vnpayHashSecret: secret,
       vnpayUrl: 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html',
@@ -188,12 +189,30 @@ describe('BillingService', () => {
     const replay = await controller.handleIpn(signIpn({}));
     expect(replay).toEqual({ RspCode: '02', Message: 'Order already confirmed' });
 
-    // Return URL check
-    const ret = controller.handleReturn(signIpn({}));
+    // Return URL check (JSON + ignores format=json when verifying signature)
+    const signedReturn = signIpn({});
+    const ret = controller.handleReturn({ ...signedReturn, format: 'json' });
     expect(ret).toEqual({
       success: true,
       data: { verified: true, code: '00', txnRef: created.txnRef },
     });
+
+    // Browser Accept: text/html redirects 302 to Frontend /payment/result with only vnp_* params
+    const redirect = vi.fn();
+    controller.handleReturn(
+      { ...signedReturn, injected: 'drop-me' },
+      { headers: { accept: 'text/html,application/xhtml+xml' } },
+      { redirect } as unknown as import('express').Response,
+    );
+    expect(redirect).toHaveBeenCalledTimes(1);
+    const [statusCode, redirectUrl] = redirect.mock.calls[0] as [number, string];
+    expect(statusCode).toBe(302);
+    const parsedRedirect = new URL(redirectUrl);
+    expect(parsedRedirect.origin).toBe('http://localhost:3000');
+    expect(parsedRedirect.pathname).toBe('/payment/result');
+    expect(parsedRedirect.searchParams.get('vnp_TxnRef')).toBe(created.txnRef);
+    expect(parsedRedirect.searchParams.get('vnp_SecureHash')).toBe(signedReturn.vnp_SecureHash);
+    expect(parsedRedirect.searchParams.get('injected')).toBeNull();
   });
 
   it('marks transaction FAILED when vnp_ResponseCode is non-00 without sending VIP invoice email', async () => {
